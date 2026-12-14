@@ -2,24 +2,22 @@
 
 [한국어](configuration.md) | **English**
 
-The configuration has two layers.
+UPI Forge uses two levels of configuration:
 
-- `upi-forge.yaml` — **common settings** such as cluster, registry, and web
-  server
-- `pathsets/<name>/` — per-hardware-group disks, network, and node list
+- `upi-forge.yaml` contains shared cluster, registry, and web server settings.
+- `pathsets/<name>/` contains the disks, network settings, and node list for
+  each hardware group.
 
-Unknown keys are reported immediately as errors with the line number, so a
-typo is never silently ignored.
+An unknown key produces an error with the line number.
 
 ## Path resolution rules
 
-- Relative paths inside a config file → relative to the **directory
-  containing the config file**
-- `workspace.dir` → relative to the **current working directory** (if empty,
-  wherever you ran it)
+Relative paths are resolved from the directory containing the configuration
+file, except for `workspace.dir`. This setting is relative to the current
+working directory and defaults to that directory when empty.
 
-The recommended layout is to keep the config bundle in one place (e.g.
-`/opt/upi-forge/configs/`) and let artifacts accumulate in the working
+Keep the configuration files together (for example, in
+`/opt/upi-forge/configs/`) and save generated files in a separate working
 directory.
 
 ## upi-forge.yaml
@@ -34,22 +32,44 @@ cluster:
 
 | Key | Description |
 |---|---|
-| `cluster.domain` | The basis for all validation and the MCS address. A node FQDN must belong to this domain. |
-| `cluster.apiURL` | Even when specified, the host must belong to `cluster.domain` (blocks an override pointing at another cluster). |
+| `cluster.domain` | Cluster domain used to validate node names and construct the MCS address |
+| `cluster.apiURL` | Target API address. Its host must belong to `cluster.domain`. |
+| `cluster.version` | Release version to prepare. If omitted, `prepare` queries the cluster. |
 | `registry.pullSecret` | Path to the pull secret for release images. **Do not commit it to the repository.** |
-| `registry.registry` | `quay.io` in connected environments, or the mirror registry in disconnected environments (e.g. `mirror.example.com/ocp4`) |
-| `webServer.url`, `webServer.path` | The web server that publishes the generated ISO/rootfs. It must be reachable from iDRAC and the nodes. Only `http`/`https` allowed. |
-| `workspace.*` | Artifact file names. You can use the defaults as-is. `tmpDir` must be inside the working directory because prepare deletes the entire directory. |
-| `pathsets.active` | The hardware group to work on now. Can be changed temporarily with the `--pathset` global option. |
-| `redfish.*` | iDRAC connection options. For self-signed certificate environments, `tlsVerify: false`. `*WaitSeconds` are the wait times between power/media operations. `powerOffWaitSeconds` is the maximum wait for polling the power-off confirmation; it proceeds immediately once power-off is confirmed, and proceeds with a warning even if it is not confirmed within the time. |
-| `tools.*` | External command paths. If `coreosInstaller` is empty, prepare uses the one it extracted. |
-| `logger.debug` | If `true`, verbose logging — the external commands that run (including arguments) and Redfish requests are printed as they are. Can also be turned on temporarily with the `--debug` global option. |
+| `registry.registry` | `quay.io` in connected environments or a mirror registry path such as `mirror.example.com/ocp4` in disconnected environments |
+| `webServer.url`, `webServer.path` | HTTP or HTTPS server and path for publishing ISOs and the rootfs image |
+| `workspace.*` | Working directory and output filenames. Use a dedicated subdirectory for `tmpDir` because `prepare` deletes its entire contents. |
+| `pathsets.active` | Active hardware group. Use the global `--pathset` option to override it for one run. |
+| `redfish.*` | iDRAC connection settings and wait times. Setting `tlsVerify: false` disables server certificate verification. |
+| `tools.*` | Paths to external commands. Leave `coreosInstaller` empty to use the binary extracted by `prepare`. |
+| `logger.debug` | Set to `true` to log external commands, arguments, and Redfish request methods and URLs. Use `--debug` to enable logging for one run. |
+
+### Release images and mirrors
+
+When the current `oc` server matches `cluster.apiURL` and the cluster responds,
+`prepare` queries the cluster version and release image (`status.desired.image`).
+If you set `cluster.version` and it differs from the reported version, the
+command stops.
+
+- Digest references use IDMS and ICSP rules. Tag references use ITMS rules.
+  UPI Forge tries matching mirrors in order and skips the source registry
+  when the applicable policy is `NeverContactSource`.
+- If the mirror configuration loads successfully but no rule matches,
+  UPI Forge keeps the original reference. This also applies to references
+  that already point to a mirror.
+- If UPI Forge cannot verify the cluster, it proceeds only if you set
+  `cluster.version`. It uses that version and your registry settings, not
+  the mirror rules of another cluster.
+
+If mirror settings are unavailable and no rule matches, UPI Forge maps known
+source images to `openshift/release-images` (release image) or
+`openshift/release` (`machine-os-images`) under `registry.registry`.
+Run `upi-forge --debug prepare` to see which addresses it tries.
 
 ## pathset.yaml
 
-The configuration of a single hardware group. **Nodes in the same group must
-have an identical disk by-path and NIC layout.** The directory name and
-`name` must match.
+Each pathset describes one hardware group. All nodes in a group must have
+the **same disk paths and NIC layout**. Set `name` to the directory name.
 
 ```yaml
 name: "baremetal-example"
@@ -79,25 +99,160 @@ network:
 bmc:
   type: "idrac10"           # defaults to idrac10 when omitted; idrac9 is also supported.
   samePassword: false       # if true, enter one shared password once
-  parallel: 0               # if 2 or more, process that many nodes concurrently
+  parallel: 0               # 0 or 1: sequential; 2 or more: concurrency limit
 ```
 
 | Key | Description |
 |---|---|
-| `disk.osDisk` | The by-path of the disk where the OS is installed. **Never include it in a Butane wipe/RAID target.** Measure it with a live boot down to the suffix (`-nvme-1`, etc.). |
-| `butane` | If specified, it is rendered with `butane` and merged into the worker Ignition. The supported merge scope is `storage.{disks,raid,filesystems,files,directories,links,luks}` and `systemd.units`; if any other field (`passwd.users`, `kernelArguments`, etc.) is present, it stops with an error instead of being silently dropped. Defining a file path the same as the template's (`/etc/hostname`, etc.) is rejected at generation time. |
-| `network.source` | `generate`: build NMState from nodes.csv/nics.csv and the values above (IPv4 static IP). `copy`: use a pre-made `network-yaml/<hostname>.yaml` as-is (for special setups like IPv6). |
-| `network.dns` | The DNS servers the nodes will use. The ignition DNS validation also queries these servers directly. Can be omitted in copy mode (DNS validation is skipped when omitted). |
-| `network.bonding` | If `true`, active-backup bonding with the two `bond.*` NICs; if `false`, uses only the single `activeNIC`. |
-| `bmc.type` | The management controller type in idracs.csv. `boot`/`live-boot`/`eject`/`inventory` select the implementation by this value. Supports `idrac10` (default, verified on real hardware) and `idrac9` (based on the field script procedure; Go driver hardware verification planned). iDRAC9 configures the one-time boot via SCP Import (it powers on only after the import job completes, and aborts on job failure or timeout), auto-selects the virtual media location and action paths from the values the machine advertises, and — unlike iDRAC10 — does not change virtual media attributes (encryption, etc.). On firmware without a boot-order Settings resource, it warns and skips the step that excludes the virtual CD. iDRAC9 inventory collection uses the same query path as iDRAC10, and the results are for reference until confirmed by a live-boot survey. `eject --address` specifies the type via `--bmc-type`. |
-| `bmc.samePassword` | If `true`, it assumes all nodes use the same BMC password, shows all the target nodes and the work to be done, and prompts once. It is independent of `parallel`, so it applies even to sequential runs (process one at a time, but prompt once). Per-node environment variables (`UPI_FORGE_IDRAC_PASSWORD_<HOSTNAME>`) are ignored in this case. Defaults to `false` (per-node prompt) when omitted. |
-| `bmc.parallel` | The **upper bound** on the number of nodes a BMC command processes concurrently. `0`/`1` (default) means sequential; `2` or more collects all passwords first and then processes that many concurrently. If there are fewer targets than the bound, only as many as the target count run concurrently (3 machines + `parallel: 4` → 3 concurrent), and each time one finishes the next waiting node continues. If there is only one target, it runs sequentially regardless of the value. In parallel mode, per-node detailed output goes to the pathset's `logs/<command>-<run-time>-<unique>/<hostname>.log`, and only the overall progress is shown on screen. Even if some nodes fail, the rest proceed to the end, and at the end it tells you the command to re-run only the failed nodes (e.g. `upi-forge boot worker5 worker7`). |
+| `disk.osDisk` | Full by-path of the OS disk. Verify the entire path, including any suffix such as `-nvme-1`, during a live boot. |
+| `disk.raid` | Optional list of software RAID arrays for data disks. See [Data RAID](#diskraid-optional-data-raid). |
+| `butane` | Optional path to a Butane file to merge into each node's Ignition configuration |
+| `network.source` | `generate` creates static IPv4 NMState configurations from the CSV files and network settings. `copy` uses your own `network-yaml/<hostname>.yaml`. |
+| `network.dns` | DNS servers used by the nodes and by `ignition` for validation. Omitting them in `copy` mode skips DNS validation. |
+| `network.bonding` | Set to `true` for active-backup bonding with `bond.primary` and `bond.standby`. Otherwise, only `activeNIC` is used. |
+| `bmc.type` | Management controller: `idrac10` (default) or `idrac9` |
+| `bmc.samePassword` | Use one password for all target nodes. Defaults to `false`. |
+| `bmc.parallel` | Maximum number of nodes to process concurrently. Runs sequentially if omitted or set to `0` or `1`. |
+
+### BMC
+
+`boot`, `live-boot`, `eject`, and `inventory` use the driver selected by
+`bmc.type`. When targeting a single machine with `eject --address`, use
+`--bmc-type` instead (default: `idrac10`).
+
+**Hardware differences**
+
+- The iDRAC10 driver has been tested on a PowerEdge R670. The iDRAC9 driver
+  is based on a script used on physical servers, but the Go driver itself
+  has not yet been tested on iDRAC9 hardware. It uses the same inventory
+  paths as iDRAC10. [Verify the results with a live boot](hardware-survey.en.md).
+- iDRAC9 uses the virtual media paths advertised by the controller when
+  available. Unlike the iDRAC10 driver, it leaves virtual media encryption
+  settings unchanged. It uses SCP Import to configure a one-time boot.
+  If the job can be tracked, the driver waits for completion before powering
+  on and stops on failure or timeout. See [Troubleshooting](troubleshooting.en.md)
+  for firmware that does not expose the job.
+- If UPI Forge cannot exclude the virtual CD/DVD from the normal boot order,
+  it warns and continues with the one-time boot. Detach the media and check
+  the boot order after installation.
+- `redfish.powerOffWaitSeconds` limits how long UPI Forge waits for the
+  server to power off. It proceeds as soon as the server reports that it is
+  off, or with a warning if the time limit expires.
+
+**Shared passwords and parallel execution**
+
+With `bmc.samePassword: true`, UPI Forge displays all targets and operations
+before prompting once for the shared password. This also applies to
+sequential runs. Per-node password variables are ignored.
+
+With `bmc.parallel` set to 2 or more, UPI Forge collects the required
+passwords first, then starts up to that many nodes at a time. Each time
+one finishes, the next starts. For example, with three targets and a limit
+of four, all three run concurrently. A single target always runs sequentially.
+
+During a parallel run, the console shows overall progress. Detailed output
+for each node goes to `logs/<command>-<timestamp>-<unique-id>/<hostname>.log`
+under the pathset directory. If a node fails, the others continue. At the
+end, UPI Forge prints a command to retry only the failed nodes.
+
+### Butane
+
+You need the `butane` executable if you specify a `butane` file or configure
+`disk.raid`. You can use both, but do not define the same disk, array name,
+or mount point twice.
+
+`ignition` merges `systemd.units` and the following lists under `storage`:
+`disks`, `raid`, `filesystems`, `files`, `directories`, `links`, and `luks`.
+It stops if an unsupported field such as `passwd.users` or `kernelArguments`
+has a value, or if a file path such as `/etc/hostname` duplicates a path
+in the template.
+
+### disk.raid (optional: data RAID)
+
+List the arrays and their data disks under `disk.raid`. The `upi-forge ignition`
+command generates a Butane configuration and merges it into each node's
+Ignition file. You do not need to write a separate Butane file.
+
+> **Warning: installation erases all existing data on the specified disks.**
+> On the target node, Ignition replaces each disk's partition table, creates
+> one partition per disk, and builds the RAID array and filesystem.
+> Exclude the OS disk, its partitions, and any disks with data you need to keep.
+>
+> UPI Forge checks the configured paths for duplicates and for the OS disk.
+> It cannot tell whether different paths refer to the same physical disk.
+> [Verify the disk paths on each node](hardware-survey.en.md) with a live boot.
+
+```yaml
+disk:
+  osDisk: "/dev/disk/by-path/pci-0000:3c:00.0-nvme-1"   # OS disk (excluded from devices below)
+  raid:
+    - name: "containers"                 # md name (/dev/md/containers), unique per array
+      level: "raid10"                    # raid0 | raid1 | raid5 | raid6 | raid10
+      mount: "/var/lib/containers"       # /var or /etc itself, or under them
+      format: "xfs"                      # optional, default xfs (xfs | ext4 | btrfs)
+      devices:                           # measured by-path values, whole disks, OS disk excluded
+        - "/dev/disk/by-path/pci-0000:3d:00.0-nvme-1"
+        - "/dev/disk/by-path/pci-0000:3e:00.0-nvme-1"
+        - "/dev/disk/by-path/pci-0000:3f:00.0-nvme-1"
+        - "/dev/disk/by-path/pci-0000:40:00.0-nvme-1"
+      # mountOptions: ["defaults", "prjquota"]  # XFS defaults for this example
+      # spares: 0                        # optional, number of spare disks
+      # options: ["--chunk=512"]         # optional, supported mdadm options
+```
+
+| Key | Description |
+|---|---|
+| `name` | Unique array name (`/dev/md/<name>`) and partition label prefix. Use up to 30 ASCII letters, digits, or `._-` characters. |
+| `level` | One of `raid0`, `raid1`, `raid5`, `raid6`, or `raid10` |
+| `mount` | `/var`, `/etc`, or a directory under either. Each array needs a distinct mount point. |
+| `format` | Filesystem: `xfs` (default), `ext4`, or `btrfs` |
+| `devices` | Whole-disk paths for the array, including spares |
+| `spares` | Number of spare disks (default: `0`). `raid0` does not support spares. |
+| `mountOptions` | Optional mount options. Defaults depend on the filesystem and mount point. |
+| `options` | Optional list of additional `mdadm` flags |
+
+**Disk count and paths**
+
+The number of active disks is the total number of disks minus the spares.
+`raid0` and `raid1` require at least two active disks, `raid5` requires three,
+and `raid6` requires four. `raid10` requires an even number of active disks,
+with a minimum of four.
+
+List only whole disks under `/dev/` in `devices`. Do not use partition paths
+such as `-partN`, `sdaN`, `nvme…pN`, or `mmcblk…pN`, or paths under
+`/dev/disk/by-partlabel/` or `/dev/disk/by-partuuid/`. Never list a disk twice
+within or across arrays. Use normalized paths without `./`, `../`, or `//`
+for both `devices` and `mount`.
+
+**Mount options (`mountOptions`)**
+
+- `xfs`: if the list is empty, UPI Forge applies `["defaults", "prjquota"]`
+  only to `/var`, `/var/lib`, and `/var/lib/containers`.
+- `ext4`: no options are added by default. To use project quotas, enable the
+  filesystem feature and specify `prjquota` in `mountOptions`.
+- `btrfs`: do not specify `prjquota`. The filesystem does not support it.
+
+**Additional options (`options`)**
+
+Use one list entry per flag. Specify values with an equals sign, as in
+`--chunk=512`. Empty values, whitespace, and path separators (`/`) are not
+allowed.
+
+| Value | Supported flags |
+|---|---|
+| Required | `--chunk`, `--metadata`, `--layout`, `--bitmap`, `--bitmap-chunk`, `--name`, `--consistency-policy` |
+| Not allowed | `--assume-clean` |
+| Optional | `--write-behind` |
+
+Short flags, combined flags, abbreviations, and positional arguments are
+not supported. Use `level`, `devices`, and `spares` instead of `--level`,
+`--raid-devices`, `--spare-devices`, or their aliases.
 
 ## CSV files
 
-All three files: UTF-8 BOM and CRLF allowed, the header row is optional (if
-written, use the exact names); extra columns, duplicates, and empty values
-are errors. **Row order is processing order.**
+All three CSV files accept a UTF-8 BOM and CRLF line endings. Headers are
+optional. If present, they must use the names and order shown below. Incorrect
+column counts, duplicate entries, and missing required values cause errors.
 
 ### nodes.csv — `hostname,ip`
 
@@ -107,11 +262,10 @@ worker4.mycluster.example.com,192.0.2.111
 worker5.mycluster.example.com,192.0.2.112
 ```
 
-- The hostname is an FQDN or a short name. **If it is an FQDN, the domain
-  must match `cluster.domain`.** A short name has the domain appended for DNS
-  validation, but the node's `/etc/hostname` gets exactly what you wrote — if
-  the existing nodes use FQDN names, writing FQDNs is recommended.
-- The ip is the static IPv4 address to assign to the node.
+- `hostname`: use an FQDN in `cluster.domain` or a short name. UPI Forge
+  appends the domain to short names only for DNS lookups. It writes the
+  name exactly as entered to `/etc/hostname`.
+- `ip`: the node's static IPv4 address.
 
 ### nics.csv — one NIC name per line
 
@@ -121,9 +275,9 @@ eno1np0
 eno2np1
 ```
 
-The list of measured NIC names. The `activeNIC`/`bond.primary`/`bond.standby`
-in `pathset.yaml` must be in this list. NICs that are in the list but not
-used are explicitly set down and included in the NMState.
+List the NIC names you verified during a live boot. In `generate` mode, the
+list must include `activeNIC` or both `bond.primary` and `bond.standby`.
+NMState sets unused NICs on the list to `down`.
 
 ### idracs.csv — `hostname,idrac_ip,idrac_id` (bare metal only)
 
@@ -133,11 +287,11 @@ worker4.mycluster.example.com,203.0.113.111,root
 worker5.mycluster.example.com,203.0.113.112,root
 ```
 
-- The hostname must have a **one-to-one correspondence** with nodes.csv
-  (prevents booting the wrong machine).
-- **Passwords are not recorded.** They are entered at runtime or taken from
+- Hostnames must match those in `nodes.csv` one-to-one.
+- **Do not store passwords in this file.** Enter them when prompted or use
   environment variables.
-- A pathset with this file is treated as bare metal; without it, as a VM.
+- `iso` shows bare-metal instructions when this file is present and VM
+  instructions otherwise.
 
 ## Environment variables
 
@@ -145,4 +299,4 @@ worker5.mycluster.example.com,203.0.113.112,root
 |---|---|
 | `UPI_FORGE_CONFIG` | Config file path to use instead of `--config` |
 | `UPI_FORGE_IDRAC_PASSWORD` | Shared password for all iDRACs |
-| `UPI_FORGE_IDRAC_PASSWORD_<HOSTNAME>` | Per-node password (takes precedence over the shared one). Replace `.` and `-` in the hostname with `_` and uppercase it |
+| `UPI_FORGE_IDRAC_PASSWORD_<HOSTNAME>` | Per-node password. Takes precedence over the shared password when `bmc.samePassword: false`. Replace `.` and `-` with `_` and convert the hostname to uppercase. |

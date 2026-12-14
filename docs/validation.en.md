@@ -1,130 +1,121 @@
-# Pre-flight Validation
+# Preflight checks
 
 [한국어](validation.md) | **English**
 
-UPI Forge performs several validations before running to prevent accidents
-like "booting a node of a different cluster" or "installing with the
-certificate of a cluster from before a rebuild." This document explains
-**what each validation checks and why**, how to respond when it fails, and
-how far it can be skipped.
+UPI Forge checks that each node belongs to the intended cluster and that
+existing files use the expected certificates. This guide explains when the
+checks run, how to resolve failures, and which checks you can skip.
+CLI examples retain the original Korean messages so you can search your logs.
 
 ## At a glance
 
-| Validation | When | Skip |
+| Check | When | Can you skip it? |
 |---|---|---|
-| hostname domain match | ignition / iso / boot | not possible |
-| DNS forward/reverse registration | ignition | `--skip-dns-check` |
-| cluster pre-flight check (oc login target) | prepare (when cluster.version is unset) / ignition | not possible |
-| artifact provenance — static check | iso | not possible |
-| artifact provenance — MCS certificate comparison | iso | `--skip-ca-check` |
-| ISO URL reachability check | boot / live-boot | `--skip-iso-check` |
+| Hostname domain | `ignition` / `iso` / `boot` | No |
+| DNS records | `ignition` | `--skip-dns-check` |
+| Target cluster (`oc` login) | `prepare` / `ignition` | Only `prepare` can continue after a failed check, and only with a configured version |
+| Ignition structure and identity | `iso` | No |
+| MCS certificate comparison | `iso` | `--skip-ca-check` |
+| ISO URL reachability | `boot` / `live-boot` | `--skip-iso-check` |
 
-## 1. hostname domain match (ignition · iso · boot)
+## 1. Hostname domain (ignition · iso · boot)
 
-If a hostname in nodes.csv is an FQDN, its domain must match
-`cluster.domain`.
+If `hostname` in `nodes.csv` is an FQDN, it must belong to `cluster.domain`.
+This example shows a node from a different cluster:
 
 ```text
-error: node hostname validation failed (1 item):
-selected pathset: baremetal-example
-file read: /opt/upi-forge/configs/pathsets/baremetal-example/nodes.csv
-the node hostname's domain differs from the cluster domain: worker4.other.example.com
-(cluster.domain: mycluster.example.com) — this may be a nodes.csv for a
-different cluster, or the cluster.domain setting may be wrong
+오류: 노드 hostname 검증에 실패했습니다 (1건):
+선택 pathset: baremetal-example
+읽은 파일: /opt/upi-forge/configs/pathsets/baremetal-example/nodes.csv
+노드 hostname의 도메인이 클러스터 도메인과 다릅니다: worker4.other.example.com (cluster.domain: mycluster.example.com) — 다른 클러스터의 nodes.csv이거나 cluster.domain 설정이 잘못됐을 수 있습니다
 ```
 
-**Why**: if a nodes.csv for a different cluster is left behind, that node is
-actually registered in its own cluster's DNS and so even passes the DNS
-validation. Left as is, it produces an artifact that joins the wrong cluster.
+**Why it matters:** A node can pass DNS checks even if it belongs to
+another cluster. Checking the domain helps prevent the wrong MCS address
+and certificate from being embedded in its Ignition file.
 
-**Response**: look at the pathset and file path shown in the error, and check
-whether the wrong pathset was selected (`--pathset`/`pathsets.active`) or the
-CSV contents are stale, and correct it. Short hostnames (names without dots)
-are not subject to this check. Even if you override `cluster.apiURL`, that
-host must belong to `cluster.domain`.
+**What to do:** Check the pathset and CSV path in the error. Verify
+`--pathset` or `pathsets.active` and the entries in `nodes.csv`.
+This check does not apply to short hostnames. If you override
+`cluster.apiURL`, its host must still belong to `cluster.domain`.
 
 ## 2. DNS registration validation (ignition)
 
-If the hostname is an FQDN it is used as-is; if it is a short name it is
-queried as `hostname.<cluster.domain>`, for both forward and reverse.
+UPI Forge appends `cluster.domain` to short names and uses FQDNs as written.
 
-- **Forward (A)**: the query result must contain the IP from nodes.csv. It
-  fails if there is no record, only a different IP is returned, or the server
-  responds abnormally (SERVFAIL, etc.).
-- **Reverse (PTR)**: it fails **only when an incorrect PTR is actually
-  resolved**. A missing PTR (and every case that cannot be confirmed) passes
-  with a warning — a settled policy so as not to block environments that keep
-  no reverse zone.
+- **Forward (A)**: each responding server must return the IP from `nodes.csv`.
+  A missing record, an unexpected IP without the expected one, an error
+  response such as SERVFAIL, or no responding servers causes the check to fail.
+- **Reverse (PTR)**: if the server returns names for the node IP, the list
+  must include the expected FQDN. UPI Forge reports missing PTR records and
+  skips them. If the lookup itself fails, it warns and continues.
 
-Queries are sent **directly to the pathset's `network.dns` servers**, not the
-system resolver. The goal is to confirm the registration state on the servers
-the node will actually use, so it is unaffected by the bastion's `/etc/hosts`
-or search domains. If there are multiple servers, it checks **every server
-that responds**, and if the servers disagree it is an error (since the node
-can use any of them).
+`ignition` queries the servers in `network.dns` directly. It does not use
+the bastion's `/etc/hosts` or DNS search domains.
 
-**Response**: register/fix the A record on the DNS server and run again. It
-collects the failures of all nodes and reports them at once, so you can fix
-them in a batch. Use `--skip-dns-check` only in a validation environment
-where DNS cannot be prepared yet. If `network.source: copy` and there is no
-`network.dns`, it is skipped automatically with a warning.
+**What to do:** Review the errors for all nodes, correct the DNS records,
+and retry. Reserve `--skip-dns-check` for test environments where DNS is
+not yet available. In `network.source: copy` mode, omitting `network.dns`
+automatically skips this check with a warning.
 
-## 3. Cluster pre-flight check (prepare · ignition)
+## 3. Target cluster (prepare · ignition)
 
-It confirms that the current `oc` login target is the same as the cluster in
-the configuration (`cluster.apiURL`) and that the cluster responds. When
-working across multiple clusters, this catches the "config is A but login is
-B" state.
+Both commands compare the current `oc` server with `cluster.apiURL` and
+check that the cluster responds at `/readyz`.
 
-**Response**: log in to the correct cluster with `oc login`, or change
-`UPI_FORGE_CONFIG` to the correct configuration.
+- `ignition` stops before creating files if the check fails.
+- If the check passes, `prepare` queries the cluster version. A mismatch
+  with an explicitly configured `cluster.version` stops the command.
+  Otherwise, it queries the target cluster's release image and mirror settings.
+- If the check fails, `prepare` can continue only when `cluster.version` is
+  set. It uses the configured version and registry without applying cluster
+  mirror rules.
 
-## 4. Artifact provenance validation (iso)
+**What to do:** Check `oc whoami --show-server`. Log in to the intended
+cluster or use `UPI_FORGE_CONFIG` to select the right configuration.
+See [Release images and mirrors](configuration.en.md#release-images-and-mirrors).
 
-Before reusing an existing `<hostname>.ign`, it confirms that the artifact is
-indeed **for this node and this cluster right now**.
+## 4. Existing Ignition files (iso)
 
-**Static checks** (always performed, cannot be skipped):
+Before building an ISO, UPI Forge checks that `<hostname>.ign` matches the
+target node and cluster.
 
-- The `/etc/hostname` value inside the Ignition matches the target node
-- The MCS address inside the Ignition matches the current configuration
-- The structure matches this tool's artifact shape (detects tampering or
-  manual edits)
+**Required checks**
 
-**MCS certificate comparison**:
+- `/etc/hostname` matches the node name.
+- The MCS address matches the current configuration.
+- The file has one MCS merge entry and one CA entry, and the certificate
+  data is valid.
 
-It fetches the certificate from the current cluster's MCS and compares it
-against the certificate in the Ignition on a CA basis. **When a cluster is
-rebuilt with the same domain**, the name and address are the same but the
-certificate changes, so this comparison catches stale artifacts.
+**MCS certificate comparison**
+
+UPI Forge compares CA fingerprints from the current MCS with those in
+Ignition. This catches outdated files when a cluster is rebuilt with the
+same domain but a different CA. A mismatch looks like this:
 
 ```text
-error: the existing Ignition's MCS CA differs from the current cluster: ... —
-the cluster may have been rebuilt. Delete the existing artifacts
-(<hostname>.ign/.yaml/.iso) and re-run starting from `upi-forge ignition`
+오류: 기존 Ignition의 MCS CA가 현재 클러스터와 다릅니다: ... — 클러스터가 재구축되었을 수 있습니다. 기존 산출물(<hostname>.ign/.yaml/.iso)을 삭제하고 `upi-forge ignition`부터 다시 실행하세요
 ```
 
-**Response**: as guided, delete that node's existing artifacts and regenerate
-starting from `ignition`. In an environment where MCS cannot be reached at
-the iso stage, you can skip **only the certificate comparison** with
-`--skip-ca-check` (the static checks are still performed).
+**What to do:** Move the affected node's old files out of the working
+directory and regenerate them starting with `upi-forge ignition`.
+If the MCS is unreachable during `iso`, `--skip-ca-check` skips only the
+comparison with the live cluster. The required checks still run.
 
-## 5. ISO URL reachability check (boot · live-boot)
+## 5. ISO URL reachability (boot · live-boot)
 
-Before booting, it reads the beginning of the published ISO URL with a GET
-(Range) request to confirm it is reachable (HTTP 200/206 allowed). If the
-check fails due to environment characteristics, skip it with
-`--skip-iso-check` (whether iDRAC can actually fetch it is ultimately
-determined at boot time).
+Before booting, UPI Forge requests the beginning of the ISO from the host
+running the command (`GET` with `Range: bytes=0-1023`). HTTP 200 or 206
+passes the check. This does not verify access from iDRAC itself.
 
-## No overwriting
+If only the host running the command is blocked and you have confirmed
+that iDRAC can access the ISO, skip the check with
+`upi-forge boot --skip-iso-check` or `upi-forge live-boot --skip-iso-check`.
 
-Separately from validation, existing artifacts are never overwritten.
+## Existing output files
 
-- If `<hostname>.ign` or `<hostname>.iso` exists, it stops — to regenerate,
-  delete it directly and run
-- `<hostname>.yaml` (NMState) is reused **only when the contents are
-  identical**; if different, it stops
-
-An "already exists" error is not a defect but a rule to always make artifact
-replacement an explicit operator action.
+- Generation stops if the corresponding `<hostname>.ign` or `<hostname>.iso`
+  already exists. Move the old file out of the working directory before
+  generating a replacement.
+- UPI Forge reuses `<hostname>.yaml` (NMState) only when the contents match.
+  Otherwise, it stops.

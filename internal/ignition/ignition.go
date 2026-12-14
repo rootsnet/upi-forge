@@ -325,6 +325,38 @@ func (d *Document) Validate(expectedMCSSource string) error {
 		return fmt.Errorf("최종 Ignition 검증에 실패했습니다: storage.files에 중복 path가 있습니다: %s (pathset Butane이 템플릿과 같은 파일을 정의했는지 확인하세요)",
 			strings.Join(dups, ", "))
 	}
+	// disk.raid 생성분과 pathset Butane이 같은 md 이름/mount/디스크를 쓰면
+	// 노드 부팅 시 mdadm·systemd에서 충돌하므로 생성 시점에 잡습니다.
+	//   - storage.raid name / storage.filesystems device,path / storage.disks
+	//     device : Ignition v3 스펙이 중복을 허용하지 않는 식별자들
+	//   - systemd.units name : 생성된 *.mount 유닛과 같은 이름을 수동 Butane이
+	//     다시 정의하는 경우
+	for _, c := range []struct {
+		path  []string
+		field string
+		label string
+	}{
+		{[]string{"storage", "raid"}, "name", "storage.raid name"},
+		{[]string{"storage", "filesystems"}, "path", "storage.filesystems path"},
+		{[]string{"storage", "filesystems"}, "device", "storage.filesystems device"},
+		{[]string{"storage", "disks"}, "device", "storage.disks device"},
+		{[]string{"systemd", "units"}, "name", "systemd.units name"},
+	} {
+		if dups := duplicateListField(d.root, c.path, c.field); len(dups) > 0 {
+			return fmt.Errorf("최종 Ignition 검증에 실패했습니다: %s 중복: %s (disk.raid와 pathset Butane이 같은 대상을 정의했는지 확인하세요)",
+				c.label, strings.Join(dups, ", "))
+		}
+	}
+	// RAID 구성원 파티션이 여러 배열에 겹쳐 쓰이거나, 파티션 라벨이 서로 다른
+	// 디스크에 중복 정의되면 부팅 시 충돌하므로 함께 검사합니다.
+	if dups := duplicateRAIDMembers(d.root); len(dups) > 0 {
+		return fmt.Errorf("최종 Ignition 검증에 실패했습니다: RAID 구성원 디바이스가 여러 배열에 겹칩니다: %s (disk.raid와 pathset Butane이 같은 파티션을 쓰는지 확인하세요)",
+			strings.Join(dups, ", "))
+	}
+	if dups := duplicatePartitionLabels(d.root); len(dups) > 0 {
+		return fmt.Errorf("최종 Ignition 검증에 실패했습니다: 파티션 라벨이 중복됩니다: %s (disk.raid와 pathset Butane이 같은 라벨을 쓰는지 확인하세요)",
+			strings.Join(dups, ", "))
+	}
 	source, err := d.mcsSource()
 	if err != nil {
 		return fmt.Errorf("최종 Ignition 검증에 실패했습니다: %w", err)
@@ -503,6 +535,83 @@ func (d *Document) duplicateFilePaths() []string {
 			dups = append(dups, path)
 		}
 		seen[path] = true
+	}
+	return dups
+}
+
+// duplicateListField는 지정한 배열에서 같은 field 문자열 값이 두 번 이상
+// 나오는 값을 반환합니다(storage.raid의 name, storage.disks의 device 등).
+func duplicateListField(root map[string]any, path []string, field string) []string {
+	seen := map[string]bool{}
+	var dups []string
+	for _, item := range listAt(root, path) {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		v, _ := m[field].(string)
+		if v == "" {
+			continue
+		}
+		if seen[v] {
+			dups = append(dups, v)
+		}
+		seen[v] = true
+	}
+	return dups
+}
+
+// duplicateRAIDMembers는 모든 storage.raid[].devices를 걸쳐 같은 구성원
+// 디바이스가 두 번 이상 쓰인 경로를 반환합니다(배열 간 파티션 겹침).
+func duplicateRAIDMembers(root map[string]any) []string {
+	seen := map[string]bool{}
+	var dups []string
+	for _, item := range listAt(root, []string{"storage", "raid"}) {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		devs, _ := m["devices"].([]any)
+		for _, d := range devs {
+			s, _ := d.(string)
+			if s == "" {
+				continue
+			}
+			if seen[s] {
+				dups = append(dups, s)
+			}
+			seen[s] = true
+		}
+	}
+	return dups
+}
+
+// duplicatePartitionLabels는 모든 storage.disks[].partitions[].label을 걸쳐
+// 중복된 파티션 라벨을 반환합니다(라벨이 by-partlabel 경로의 기준이므로
+// 중복되면 어느 디스크를 가리키는지 모호해집니다).
+func duplicatePartitionLabels(root map[string]any) []string {
+	seen := map[string]bool{}
+	var dups []string
+	for _, item := range listAt(root, []string{"storage", "disks"}) {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		parts, _ := m["partitions"].([]any)
+		for _, p := range parts {
+			pm, ok := p.(map[string]any)
+			if !ok {
+				continue
+			}
+			label, _ := pm["label"].(string)
+			if label == "" {
+				continue
+			}
+			if seen[label] {
+				dups = append(dups, label)
+			}
+			seen[label] = true
+		}
 	}
 	return dups
 }

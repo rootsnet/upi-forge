@@ -5,7 +5,8 @@ variant: fcos
 version: 1.6.0
 storage:
   disks:
-    # 주의: OS 설치 디스크(pathset.yaml의 disk.osDisk)는 절대 포함하지 마세요.
+    # 주의: 설치 시 아래 디스크의 기존 데이터가 삭제됩니다.
+    # OS 설치 디스크(disk.osDisk)와 데이터를 보존할 디스크는 제외하세요.
     - device: /dev/disk/by-path/pci-0000:ae:00.0-nvme-1
       wipe_table: true
       partitions:

@@ -1,10 +1,9 @@
-# Full Workflow
+# Installation workflow
 
 [한국어](getting-started.md) | **English**
 
-The complete process of adding worker nodes to an OpenShift cluster with UPI
-Forge. The example domains and IPs are placeholders, so read them as the
-equivalents for your environment.
+Follow these steps to add worker nodes to an OpenShift cluster with UPI
+Forge. Replace the sample domain and IP addresses with your own.
 
 - Cluster domain: `mycluster.example.com`
 - Node network: `192.0.2.0/24` (gateway `.1`, DNS `.10`/`.11`)
@@ -15,10 +14,11 @@ equivalents for your environment.
 
 - You must be logged in to the target cluster with `oc` on the bastion
   (`oc whoami --show-server` returns `https://api.mycluster.example.com:6443`).
-- Register the **DNS forward (A) record** of the node to add in advance.
-  The reverse (PTR) record is optional, but if registered it must match the
-  forward record.
-- Prepare the pull secret file used to pull the release image.
+- Create a DNS A record for each new node. PTR records are optional but
+  must match the node's FQDN if present.
+- Prepare a pull secret for the release image.
+- Install `butane` on the bastion if you specify a `butane` file or configure
+  `disk.raid`.
 
 ## 1. Write the configuration
 
@@ -30,7 +30,7 @@ After copying `configs/` to a location of your choice (e.g.
 2. `pathsets/<name>/` — create a directory per hardware group (pathset).
    Nodes in the same pathset must have an **identical disk by-path and NIC
    layout**.
-   - `pathset.yaml` — disks, network (whether bonded), optional Butane
+   - `pathset.yaml` — OS disk, optional data RAID, network, and optional Butane file
    - `nodes.csv` — `hostname,ip`
    - `nics.csv` — list of NIC names to use
    - `idracs.csv` — (bare metal only) `hostname,idrac_ip,idrac_id`
@@ -53,7 +53,7 @@ export UPI_FORGE_CONFIG=/opt/upi-forge/configs/upi-forge.yaml
 
 ## 2. Prepare the image and tools — `prepare`
 
-Run this in the working directory where artifacts will accumulate.
+Run `prepare` in the directory where you want to save the generated files.
 
 ```bash
 mkdir -p /opt/upi-work && cd /opt/upi-work
@@ -66,112 +66,127 @@ image, and splits out the minimal ISO and the rootfs image.
 Generated files: `coreos-x86_64.iso`, `coreos-installer`,
 `coreos-x86_64-minimal.iso`, `coreos-x86_64-rootfs.img`
 
-- If `cluster.version` is empty, the version of the logged-in cluster is
-  looked up automatically.
-- If you will use only the full ISO, you can skip the split with
-  `--skip-rootfs-split`.
+- If UPI Forge can verify the target cluster, it queries the cluster version,
+  release image, and mirror settings. See [Preflight checks](validation.en.md)
+  for version selection and offline preparation.
+- If you only need the full ISO, use `--skip-rootfs-split` to skip the split.
 
-## 3. (Bare metal) Survey the hardware
+## 3. Verify the hardware layout
 
-The NIC names and disk by-paths that go into the pathset configuration must
-be **the values the OS actually assigns**. For a new hardware group, survey
-them first — the procedure is in
-[hardware-survey.en.md](hardware-survey.en.md).
+For each new group, check the NIC names and disk paths the operating system
+sees. Update `pathset.yaml` and `nics.csv` with those values.
 
-For VMs, mount the base image (`coreos-x86_64.iso`) from the hypervisor and
-check the same way.
+- **Bare metal**: run `inventory`, publish the shared ISO, and run `live-boot`.
+  **This forcibly powers off running servers.** Check the targets first as
+  described in the [hardware survey](hardware-survey.en.md).
+- **VM**: use the hypervisor to mount the shared ISO (`coreos-x86_64.iso`)
+  and boot from it.
 
-## 4. Generate per-node Ignition/NMState — `ignition`
+## 4. Generate per-node Ignition and NMState files — `ignition`
+
+> **Data loss:** During installation, Ignition wipes the data disks listed in
+> `disk.raid`. The default Butane file in the bare-metal example also wipes
+> disks. On each node, exclude the OS disk and any disks with data you need
+> to keep. See [Data RAID](configuration.en.md#diskraid-optional-data-raid).
 
 ```bash
 upi-forge ignition
 ```
 
-For every node in the pathset's nodes.csv, this creates `<hostname>.yaml`
-(NMState) and `<hostname>.ign` (Ignition). Before generating, it
-automatically validates the following.
+For every node in the selected group's `nodes.csv`, this creates
+`<hostname>.yaml` (NMState) and `<hostname>.ign` (Ignition). Before generating
+these files, UPI Forge checks that:
 
-- The node hostname matches the cluster domain
-- DNS forward/reverse registration ([validation.en.md](validation.en.md))
-- The `oc` login target matches the cluster in the configuration
+- Fully qualified hostnames belong to the configured cluster domain.
+- DNS records meet the [forward and reverse lookup requirements](validation.en.md).
+- The current `oc` server matches the configured cluster.
 
-The MCS certificate chain is read directly from the cluster at runtime and
-embedded in the Ignition; it is not stored separately as a file. If the
-pathset has a `.bu` (Butane) file, it is rendered and merged (RAID, extra
-mounts, etc.).
+UPI Forge reads the Machine Config Server (MCS) certificate chain from the
+cluster at runtime and embeds it in Ignition without saving a separate copy.
+It generates a Butane configuration for `disk.raid` and also renders and
+merges any file specified by `butane`.
 
-If an existing `<hostname>.ign` is present, it stops without overwriting. To
-regenerate, delete that file directly and run again.
+If a `<hostname>.ign` file already exists, the command stops without
+overwriting it. To regenerate the file, move the old copy out of the
+working directory first.
 
-## 5. Generate per-node install ISOs — `iso`
+## 5. Generate per-node installation ISOs — `iso`
+
+Choose one of the examples below. The command stops if a target ISO already exists.
 
 ```bash
 upi-forge iso                                  # uses the pathset's iso.useRootfs
 upi-forge iso --rootfs                         # rootfs-split mode for this run only
-upi-forge iso --full worker1.mycluster.example.com   # a specific node only
+upi-forge iso --full worker4.mycluster.example.com   # a specific node only
 ```
 
 This creates a per-node `<hostname>.iso`. The Ignition, NMState, and install
 disk configuration are embedded in the ISO, so it installs automatically on
 boot.
 
-- **full mode**: installation completes with a single ISO.
-- **rootfs-split mode**: the ISO is small, but the booted node must download
-  `coreos-x86_64-rootfs.img` from the web server (a web server is required
-  even for VM targets).
+- **Full ISO**: boot from the installation ISO without a separate rootfs image.
+- **Split rootfs**: the smaller ISO requires the node to download
+  `coreos-x86_64-rootfs.img` from a web server. This also applies to VMs.
 
-Before running, it validates the provenance (target node, cluster,
-certificate) of the existing `<hostname>.ign` — for details, see
-[validation.en.md](validation.en.md).
+Before building each ISO, UPI Forge checks the target node, cluster
+address, and certificate in the existing `<hostname>.ign` file.
+See [Preflight checks](validation.en.md).
 
 ## 6. Publish and boot
 
-### Bare metal (iDRAC9 / iDRAC10)
-
-The pathset's `bmc.type` sets the hardware generation (defaults to `idrac10`
-when omitted; `idrac9` for iDRAC9 machines). The procedure is the same for
-both generations, and the tool handles the Redfish path differences — see
-`bmc.type` in [configuration.en.md](configuration.en.md).
+In split rootfs mode, publish the rootfs image before booting **either a VM
+or a bare-metal server**. The examples below use `/var/www/html/iso/` as
+the web server's publication directory.
 
 ```bash
-# Publish to the web server
-install -m 0644 ./*.iso /var/www/html/iso/
-install -m 0644 coreos-x86_64-rootfs.img /var/www/html/iso/   # when in rootfs mode
+# Split rootfs mode only
+install -m 0644 coreos-x86_64-rootfs.img /var/www/html/iso/
+```
 
-# iDRAC Virtual Media boot
+### Bare metal (iDRAC9 / iDRAC10)
+
+Set `bmc.type` to match your hardware (default: `idrac10`). Publish the
+per-node ISOs listed by `iso`. This example uses both nodes in the sample
+bare-metal group.
+
+> **Warning:** `boot` forcibly powers off the target servers before booting
+> the installation ISOs. Without a node selection, it targets the entire
+> group. Confirm that service can be interrupted and that each ISO matches
+> its intended server.
+
+```bash
+install -m 0644 worker4.mycluster.example.com.iso worker5.mycluster.example.com.iso /var/www/html/iso/
 upi-forge boot
 ```
 
-For each node, it prompts for the iDRAC password (not shown on screen),
-attaches the virtual media, and starts the install with a one-time boot. If
-it fails partway, it tells you the command to resume (`--from <hostname>`).
+By default, UPI Forge processes nodes sequentially and prompts for each
+iDRAC password. Configure `bmc.samePassword` and `bmc.parallel` independently
+for [shared passwords and parallel execution](configuration.en.md#bmc).
 
-```bash
-upi-forge boot --from worker5.mycluster.example.com   # resume from the failed node
-upi-forge boot --skip-iso-check                       # when skipping the ISO URL pre-check
-```
+If a sequential run over the full group fails, resume with `--from <hostname>`.
+If you selected nodes explicitly, the retry command lists the remaining
+targets. A parallel run lists only failed nodes. Resolve the error, then
+run the command shown on screen.
 
 ### VM
 
-Mount the generated `<hostname>.iso` as the target VM's virtual CD/DVD in the
-hypervisor and boot. If the pathset has no idracs.csv, the `iso` command
-treats it as a VM target and prints the necessary guidance.
+If `idracs.csv` is absent, `iso` prints instructions for VMs. In the
+hypervisor, mount the node's ISO as a virtual CD/DVD and boot from it.
 
 ## 7. After installation
 
-```bash
-# Detach virtual media (prevents rebooting back into the ISO)
-upi-forge eject
-# To target a single machine directly without CSVs (iDRAC9 machines require --bmc-type idrac9)
-upi-forge eject --address 203.0.113.21 --bmc-type idrac9
+On bare metal, run `upi-forge eject`. To target one iDRAC9 server without
+a CSV file, use `upi-forge eject --address 203.0.113.21 --bmc-type idrac9`.
+For a VM, detach the virtual CD/DVD in the hypervisor.
 
-# Approve the node join (standard UPI procedure)
+Review the new node's certificate signing requests (CSRs) and approve
+the requests that belong to that node.
+
+```bash
 oc get csr
-oc adm certificate approve <csr-name>    # approve Pending CSRs, usually twice
+oc adm certificate approve <csr-name>
 oc get nodes
 ```
-
-Detach the virtual CD/DVD from a finished VM as well.
 
 ## Automation tips
 
@@ -180,6 +195,5 @@ Detach the virtual CD/DVD from a finished VM as well.
   per-node `UPI_FORGE_IDRAC_PASSWORD_<HOSTNAME>` (replace `.` and `-` in the
   hostname with `_`, in uppercase: `worker4.mycluster.example.com` →
   `UPI_FORGE_IDRAC_PASSWORD_WORKER4_MYCLUSTER_EXAMPLE_COM`).
-- When moving between multiple clusters, keep a per-cluster config directory
-  and change only `UPI_FORGE_CONFIG`. Pre-flight validation blocks wrong
-  combinations, but it is better not to mix them in the first place.
+- When managing several clusters, keep their configurations in separate
+  directories and use `UPI_FORGE_CONFIG` to select the target configuration.

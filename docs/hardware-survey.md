@@ -2,14 +2,13 @@
 
 **한국어** | [English](hardware-survey.en.md)
 
-pathset 설정의 NIC 이름과 디스크 by-path는 **운영체제가 실제로 부여하는
-값**이어야 합니다. 펌웨어 화면이나 문서상의 이름과 다를 수 있으므로, 새
-하드웨어 그룹은 작업 전체에서 **가장 먼저** 실측하고, 그 값으로
-`pathset.yaml`과 `nics.csv`를 작성합니다.
+새 하드웨어 그룹의 구성을 확정하기 전에 **운영체제가 인식하는 NIC 이름과
+디스크 경로**를 확인하세요. 펌웨어 화면이나 장비 문서의 표기와 다를 수
+있습니다.
 
-방법은 "기본 이미지(공용 `coreos-x86_64.iso`)로 부팅해서 확인"입니다.
-설치가 아니라 조사이므로 노드별 산출물(`<hostname>.ign`, `<hostname>.iso`)이
-필요 없고, pathset의 미확정 값(osDisk, NIC)은 임시값이어도 됩니다.
+`prepare`로 만든 공용 ISO(`coreos-x86_64.iso`)로 부팅해 확인합니다.
+노드별 Ignition과 설치 ISO는 필요하지 않습니다. 아직 확인하지 않은
+`disk.osDisk`와 NIC 이름에는 설정 형식에 맞는 임시 값을 사용할 수 있습니다.
 
 ## 베어메탈 (iDRAC9 / iDRAC10)
 
@@ -23,8 +22,8 @@ iDRAC9의 인벤토리는 iDRAC10과 같은 조회 경로를 사용하므로 결
 upi-forge inventory
 ```
 
-iDRAC이 보고하는 NIC(MAC, 링크 상태, 속도)과 스토리지(컨트롤러, PCI
-주소)를 조회해 저장합니다. **조회(GET)만 수행**하며 서버 설정을 바꾸지
+iDRAC이 보고하는 NIC 정보(MAC 주소, 링크 상태, 속도)와 스토리지 정보
+(컨트롤러, PCI 주소)를 조회해 저장합니다. 서버 전원이나 설정을 변경하지
 않습니다.
 
 출력: `<pathset>/inventory/<hostname>/nic-inventory.{yaml,json}`,
@@ -34,31 +33,36 @@ iDRAC이 보고하는 NIC(MAC, 링크 상태, 속도)과 스토리지(컨트롤�
 스토리지 인벤토리의 키는 장비 중립 이름을 사용합니다(`BmcAddress`,
 `SlotType`, `ControllerId`).
 
-일부 카드는 BMC가 광고한 포트 링크가 실제로는 없어서(HTTP 404) 포트 조회
-경고가 나올 수 있습니다. 수집은 계속되며, 해당 포트는 장치 기능 값과
-(있다면) EthernetInterfaces 보충 값으로 채워집니다. 보충 정보가 없으면
-일부 값이 비어 있을 수 있습니다 —
-[troubleshooting.md](troubleshooting.md#inventory) 참고.
+일부 장비에서는 iDRAC이 제공한 포트 경로에 해당 리소스가 없어 HTTP 404
+경고가 나타납니다. 수집은 계속되며, 가능한 경우 `EthernetInterfaces`에서
+링크 상태와 속도를 보충합니다. 일부 값은 비어 있을 수 있습니다.
+[인벤토리 경고](troubleshooting.md#inventory)를 참고하세요.
 
 주의: 스토리지의 by-path 값은 PCI 주소까지만 확정된 **예상값**입니다.
 접미사(`-nvme-1` 등)는 커널이 붙이므로 반드시 라이브 부팅으로 확인하세요.
 
 ### 2. live-boot — 기본 이미지로 부팅해 실측
 
-`prepare`로 만든 full ISO를 웹 서버에 게시한 뒤:
+> **주의:** `live-boot`는 실행 중인 대상 서버의 전원을 강제로 끕니다.
+> 노드를 지정하지 않으면 그룹 전체가 대상입니다. 서비스 중단이 가능한지
+> 확인한 뒤 먼저 한 대에서 실행하세요.
+
+공용 ISO를 웹 서버에 게시합니다. 아래 예시의 게시 경로와 노드 이름은
+환경에 맞게 변경하세요.
 
 ```bash
-upi-forge live-boot
-upi-forge --pathset <이름> live-boot    # active가 아닌 그룹을 조사할 때
+install -m 0644 coreos-x86_64.iso /var/www/html/iso/
+upi-forge live-boot worker4.mycluster.example.com
 ```
 
-각 노드를 iDRAC Virtual Media로 공용 ISO에서 부팅합니다. iDRAC Virtual
-Console로 접속해(이머전시 모드까지만 진입해도 됩니다) 다음을 확인합니다.
+다른 그룹을 선택하려면 `upi-forge --pathset <이름> live-boot <노드>`를 사용하세요.
+iDRAC Virtual Console에서 다음 명령을 실행합니다. 긴급 모드(emergency mode)에서도
+확인할 수 있습니다.
 
 ```bash
 ip -br link                 # NIC 이름과 링크 상태
 ls -l /sys/class/net/       # NIC ↔ PCI 주소 대응
-ls -l /dev/disk/by-path/    # 디스크 by-path (osDisk, Butane 대상)
+ls -l /dev/disk/by-path/    # OS 설치 디스크와 RAID·Butane 대상 디스크 경로
 ```
 
 inventory의 MAC 주소와 대조하면 어떤 이름이 어떤 물리 포트인지 확정할 수
@@ -66,9 +70,10 @@ inventory의 MAC 주소와 대조하면 어떤 이름이 어떤 물리 포트인
 
 ### 3. 설정 반영
 
-실측값으로 `pathset.yaml`(osDisk, activeNIC/bond)과 `nics.csv`를 작성한
-뒤 `ignition` 단계로 진행합니다. 조사에 사용한 노드는 아직 아무것도
-설치되지 않았으므로 그대로 두면 됩니다.
+확인한 값을 `pathset.yaml`의 `disk.osDisk`, `network.activeNIC` 또는
+`network.bond`와 `nics.csv`에 반영하세요. RAID를 구성하면 각 노드에서
+`disk.raid` 또는 Butane에 지정할 디스크가 OS 디스크와 다른지 확인하세요.
+구성이 다른 노드는 별도 그룹으로 분리한 뒤 `ignition`을 실행하세요.
 
 ## VM
 
@@ -80,6 +85,8 @@ inventory의 MAC 주소와 대조하면 어떤 이름이 어떤 물리 포트인
 ## 전체 순서 요약
 
 ```text
-prepare → full ISO 게시 → [베어메탈: inventory] → 기본 이미지 부팅으로 실측
-        → pathset.yaml/nics.csv 작성 → ignition → iso → boot(또는 수동 마운트)
+prepare → 베어메탈: inventory → 공용 ISO 게시 → live-boot
+        → VM: 공용 ISO를 직접 마운트해 부팅
+
+하드웨어 확인 → pathset.yaml과 nics.csv 갱신 → ignition → iso → 설치 부팅
 ```

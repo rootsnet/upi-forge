@@ -2,25 +2,24 @@
 
 [한국어](README.md) | **English**
 
-A tool that automates **adding worker nodes to an OpenShift cluster the UPI
-way**. From preparing the RHCOS image, to generating per-node
-Ignition/NMState, to building per-node install ISOs, to booting via
-iDRAC9/iDRAC10 Redfish Virtual Media — all handled by a single executable.
+UPI Forge automates adding worker nodes to an OpenShift cluster using
+User-Provisioned Infrastructure (UPI). A single executable prepares RHCOS
+images, generates per-node Ignition and NMState configurations, builds
+installation ISOs, and boots servers through iDRAC virtual media.
 
 ```text
-prepare → ignition → iso → (publish to web server) → boot
+prepare → ignition → iso → Bare metal: publish the ISOs, then run boot
+                         → VM: mount the ISO as a virtual CD/DVD and boot
 ```
 
-- **Disconnected environments first**: no external library dependencies, so
-  it builds from source alone on a bastion with no internet. At runtime it
-  needs no external commands beyond `oc`, `butane`, and `coreos-installer`.
-- **Accident-preventing validation before execution**: it verifies that a
-  node hostname matches the cluster domain, that DNS forward/reverse records
-  are registered, and the provenance of existing artifacts (which node, which
-  cluster they are for) before running — preventing accidents like booting a
-  node of a different cluster or installing with a stale certificate.
-- **Shared by VMs and bare metal**: the same flow supports both VMs (manual
-  ISO mount) and bare metal (iDRAC9/iDRAC10 automatic boot).
+- **Disconnected environments**: build on a bastion without internet access.
+  UPI Forge has no external Go module dependencies. The only external commands
+  it uses at runtime are `oc`, `butane`, and `coreos-installer`.
+- **Preflight validation**: check node domains and DNS records. Before
+  building an ISO, UPI Forge checks that the existing Ignition configuration
+  matches the target node and cluster.
+- **VMs and bare metal**: mount the ISO manually on a VM or use Redfish
+  Virtual Media on iDRAC9 or iDRAC10 to boot a bare-metal server.
 
 > The example domain (`mycluster.example.com`) and IPs (`192.0.2.x`,
 > `203.0.113.x` — documentation-reserved ranges) in this repository are all
@@ -31,11 +30,16 @@ prepare → ignition → iso → (publish to web server) → boot
 | Item | Description |
 |---|---|
 | Go | 1.23 or later (needed only to build) |
-| `oc` | Resolving and extracting the release image, cluster pre-flight checks |
-| `butane` | Needed only when a pathset contains a `.bu` file |
-| `coreos-installer` | `upi-forge prepare` prepares it automatically from the release image |
-| Web server | Serves the generated ISO and rootfs to iDRAC (bare metal / rootfs mode) |
-| iDRAC | **iDRAC10**: verified on real hardware (PowerEdge R670). **iDRAC9**: a driver that ports a field-verified Redfish script procedure; verification of the Go driver itself on real hardware is planned. The generation is selected by the pathset's `bmc.type`, defaulting to `idrac10`. iDRAC8 and earlier take different Redfish paths and are not guaranteed to work |
+| `oc` | Look up and extract release images and run cluster preflight checks |
+| `butane` | Required if you specify a `butane` file or configure `disk.raid` in `pathset.yaml` |
+| `coreos-installer` | Extracted from the release image by `upi-forge prepare` |
+| Web server | Serves ISOs to iDRAC on bare metal and the rootfs image to nodes, including VMs, in split rootfs mode |
+| iDRAC | On bare metal, set `bmc.type` to `idrac10` (default) or `idrac9` |
+
+The iDRAC10 driver has been tested on a PowerEdge R670. The iDRAC9 driver
+is based on a Redfish script used on physical servers. The Go driver itself
+has not yet been tested on iDRAC9 hardware. iDRAC8 and earlier versions
+are not guaranteed to work.
 
 `jq`, `openssl`, `curl`, `python3`, and the like are not required.
 The runtime target is Linux (Windows/macOS are supported for build and
@@ -43,10 +47,10 @@ development only).
 
 ## Installation
 
-Pre-built linux-amd64 executables are available from
-[Releases](../../releases). The tar.gz contains the executable, an example
-`configs/`, and this README (verify integrity with `SHA256SUMS`). To build it
-yourself, follow the steps below.
+Download the prebuilt Linux AMD64 archive from [Releases](../../releases)
+and verify it against `SHA256SUMS`. The archive includes the executable,
+sample files in `configs/`, and the Korean README. To build from source,
+follow the steps below.
 
 ## Build
 
@@ -60,54 +64,66 @@ Targets for occasional use: `make build` (skip checks, build only),
 `make dist` (executable + configs as a distributable tar.gz),
 `make help` (full list).
 
-Even when bringing it into a disconnected environment, a single
-`go build ./cmd/upi-forge` after copying the repository is enough. There is
-no module-download step.
+In a disconnected environment, copy the repository and run
+`go build ./cmd/upi-forge`. No module downloads are required.
 
 ## Quick start
 
+Copy the sample `configs/` directory to `/opt/upi-forge/configs/` and set
+the domain, IP addresses, and active hardware group (`pathsets.active`).
+The sample selects a VM group by default. The commands below assume
+`upi-forge` is on your `PATH`.
+
 ```bash
-# 1. Prepare the configuration: copy configs/ and fill in the domain, IPs,
-#    and pathset values. (see docs/configuration.md)
-
-# 2. Point to the config path with an environment variable and check it
-#    (no outbound connection)
 export UPI_FORGE_CONFIG=/opt/upi-forge/configs/upi-forge.yaml
-upi-forge config
-
-# 3. In the working directory where artifacts will accumulate, prepare the
-#    image and tools
+upi-forge config                # Check settings without connecting to the cluster
+mkdir -p /opt/upi-work
 cd /opt/upi-work
 upi-forge prepare
-
-# 4. (Bare metal) Survey the hardware → write pathset.yaml/nics.csv
-upi-forge inventory        # iDRAC reference information
-upi-forge live-boot        # boot the base image to measure NICs/disks
-
-# 5. Generate per-node Ignition/NMState (includes DNS/hostname validation)
-upi-forge ignition
-
-# 6. Generate per-node install ISOs (includes provenance validation of
-#    existing artifacts)
-upi-forge iso
-
-# 7. Publish, then boot
-install -m 0644 ./*.iso /var/www/html/iso/
-upi-forge boot             # bare metal: iDRAC Virtual Media boot
-                           # VM: mount the generated ISO as a virtual CD/DVD
-
-# 8. Clean up virtual media after installation
-upi-forge eject
 ```
 
-Instead of the environment variable, you may pass `--config <path>` on each
-command.
+For a new hardware group, [verify NIC names and disk paths](docs/hardware-survey.en.md)
+first. On a VM, mount the shared ISO manually. Run the following commands
+**only on bare metal**. Adjust the publication directory for your web server.
+
+> **Warning:** `live-boot` and `boot` forcibly power off running servers.
+> Without a node selection, both commands target the entire active group.
+> Check the targets and confirm that it is safe to interrupt service.
+> Start with a single node as shown below.
+
+```bash
+upi-forge inventory
+install -m 0644 coreos-x86_64.iso /var/www/html/iso/
+upi-forge live-boot worker4.mycluster.example.com
+```
+
+Update `pathset.yaml` and `nics.csv` with the values you verified, then
+generate the installation files for each node.
+
+> **Data loss:** Installation wipes the disks listed in `disk.raid`.
+> The Butane file enabled in the bare-metal example also wipes data disks.
+> Exclude the OS disk and any disks containing data you need to keep.
+
+```bash
+upi-forge ignition
+upi-forge iso
+```
+
+- **Split rootfs mode**: before booting either a VM or a bare-metal server,
+  publish `coreos-x86_64-rootfs.img` at the URL printed by `iso`.
+- **VM**: mount the node's ISO as a virtual CD/DVD, boot from it, and
+  detach it after installation.
+- **Bare metal**: publish each node's ISO at the URL printed by `iso`, then
+  run `upi-forge boot`. Once installation is complete, run `upi-forge eject`.
+
+Instead of setting the environment variable, you can pass `--config <path>`
+before each subcommand.
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
-| [docs/getting-started.en.md](docs/getting-started.en.md) | The entire workflow from start to finish |
+| [docs/getting-started.en.md](docs/getting-started.en.md) | Step-by-step installation workflow |
 | [docs/configuration.en.md](docs/configuration.en.md) | Configuration file and CSV reference |
 | [docs/hardware-survey.en.md](docs/hardware-survey.en.md) | Pre-install hardware survey (inventory / live-boot) |
 | [docs/validation.en.md](docs/validation.en.md) | How the pre-flight validations work and how to skip them |
@@ -127,34 +143,30 @@ command.
 | `upi-forge eject [--from HOST] [NODE ...]` | Detach and clean up virtual media (use `--address IP [--bmc-type idrac9]` to target a single machine directly) |
 | `upi-forge version` | Show the build version |
 
-Each command provides detailed help via `upi-forge <command> -h`.
-The BMC commands (boot/live-boot/eject/inventory) can process only specific
-nodes via NODE arguments, and support the pathset's `bmc.samePassword`
-(enter one shared password once) and `bmc.parallel` (process nodes
-concurrently) — see [docs/configuration.en.md](docs/configuration.en.md).
-`--from HOST` and `NODE ...` are mutually exclusive and cannot be used
-together.
-Turning on the global option `--debug` prints the external commands that run
-and the Redfish requests as they are (excluding tokens and passwords) —
-see [docs/troubleshooting.en.md](docs/troubleshooting.en.md).
+Run `upi-forge <command> -h` for details. To select specific nodes for a BMC
+command (`boot`, `live-boot`, `eject`, or `inventory`), pass their names as
+`NODE` arguments. Do not combine `--from HOST` with `NODE ...`.
+See [BMC settings](docs/configuration.en.md#bmc) for shared passwords and
+parallel execution.
+
+Use the global `--debug` option, as in `upi-forge --debug boot`, to see
+external commands and arguments, as well as Redfish request methods and URLs.
+See [Enabling debug logging](docs/troubleshooting.en.md#enabling-debug-logging).
 
 ## Safety rules
 
-Rules tied directly to operational accidents are enforced by the tool.
-
-- Existing Ignition and per-node ISOs are **never overwritten** (reuse only
-  when the contents are identical).
-- If a node hostname is an FQDN, its domain must match `cluster.domain`
-  — this prevents accidentally using another cluster's nodes.csv.
-- It checks the one-to-one correspondence of hostnames between `nodes.csv`
-  and `idracs.csv` — this prevents booting the wrong machine.
-- Existing Ignition is compared against the current cluster down to the
-  hostname, MCS address, and MCS certificate — filtering out stale artifacts
-  of a rebuilt cluster.
-- The Virtual CD/DVD is excluded from the boot order to prevent an infinite
-  reboot loop after installation.
-- The iDRAC password is not stored in a file but entered at runtime
-  (automation uses the environment variable `UPI_FORGE_IDRAC_PASSWORD`).
+- UPI Forge never overwrites existing Ignition files or per-node ISOs.
+  It reuses NMState YAML only if the contents match.
+- If a node name is an FQDN, it must belong to `cluster.domain`.
+- On bare metal, hostnames in `nodes.csv` and `idracs.csv` must match
+  one-to-one.
+- `iso` checks the hostname and MCS address in each Ignition file. By
+  default, it also compares the MCS certificate with the current cluster's.
+- To prevent another boot from the ISO, UPI Forge tries to exclude the
+  virtual CD/DVD from the normal boot order. If that fails, it warns and
+  continues with the one-time boot. Detach the media after installation.
+- UPI Forge does not store iDRAC passwords in configuration files. Enter a
+  password at runtime or set `UPI_FORGE_IDRAC_PASSWORD`.
 
 For detailed behavior, see [docs/validation.en.md](docs/validation.en.md).
 

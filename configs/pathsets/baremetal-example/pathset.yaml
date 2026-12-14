@@ -13,10 +13,28 @@ iso:
   useRootfs: false
 
 disk:
-  # OS 설치 디스크. Butane의 wipe 또는 RAID 대상에 절대 포함하지 마세요.
+  # OS 설치 디스크와 그 파티션은 disk.raid나 Butane의 초기화 대상에서 제외하세요.
   osDisk: "/dev/disk/by-path/pci-0000:3c:00.0-nvme-1"
 
-# 추가 NVMe 2장을 RAID1로 묶어 /var/lib/containers에 마운트하는 예시입니다.
+  # 주의: 설치 시 아래 RAID 예시 또는 기본 Butane 파일에 지정한 디스크의
+  # 기존 데이터가 삭제됩니다. 각 노드에서 실제 디스크 경로를 확인하세요.
+  # 아래 예시는 데이터 디스크 2개를 RAID1로 구성합니다. 사용하려면
+  # 아래 raid 블록의 주석을 해제하고 하단의 butane 설정을 주석 처리하세요.
+  # 최소 활성 디스크 수: raid0·raid1은 2개, raid5는 3개, raid6는 4개,
+  # raid10은 4개 이상이며 짝수여야 합니다.
+  # raid:
+  #   - name: "containers"
+  #     level: "raid1"                 # raid0 | raid1 | raid5 | raid6 | raid10
+  #     mount: "/var/lib/containers"
+  #     format: "xfs"                  # 선택, 기본 xfs (xfs | ext4 | btrfs)
+  #     devices:                       # OS 디스크 제외, 실측 by-path
+  #       - "/dev/disk/by-path/pci-0000:ae:00.0-nvme-1"
+  #       - "/dev/disk/by-path/pci-0000:08:00.0-nvme-1"
+  #     # spares: 0                    # 선택
+  #     # options: []                  # 선택, 허용된 mdadm 옵션만 지정
+
+# 기본 예시: NVMe 디스크 2개를 RAID1로 묶어 /var/lib/containers에 마운트합니다.
+# 추가 디스크를 사용하지 않는 경우 아래 butane 설정을 주석 처리하세요.
 butane: "baremetal-example.bu"
 
 network:
