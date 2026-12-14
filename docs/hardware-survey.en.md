@@ -2,16 +2,13 @@
 
 [한국어](hardware-survey.md) | **English**
 
-The NIC names and disk by-paths in the pathset configuration must be **the
-values the operating system actually assigns**. They can differ from the
-names on the firmware screen or in documentation, so for a new hardware group
-survey them **first of all** in the whole process, and write `pathset.yaml`
-and `nics.csv` with those values.
+Before finalizing a new hardware group, verify the **NIC names and disk paths
+the operating system sees**. These can differ from the names in the firmware
+interface or hardware documentation.
 
-The method is "boot the base image (the shared `coreos-x86_64.iso`) and
-check." Because this is a survey, not an installation, per-node artifacts
-(`<hostname>.ign`, `<hostname>.iso`) are not needed, and the pathset's
-undetermined values (osDisk, NIC) may be placeholders.
+Boot the shared ISO (`coreos-x86_64.iso`) created by `prepare`. You do not
+need per-node Ignition files or installation ISOs. Until you confirm the
+hardware, use valid placeholders for `disk.osDisk` and NIC names.
 
 ## Bare metal (iDRAC9 / iDRAC10)
 
@@ -26,9 +23,9 @@ survey.
 upi-forge inventory
 ```
 
-This queries and saves the NICs (MAC, link state, speed) and storage
-(controller, PCI address) that iDRAC reports. It **only queries (GET)** and
-does not change server settings.
+This saves the NIC information (MAC addresses, link status, and speed) and
+storage information (controllers and PCI addresses) reported by iDRAC. It
+does not change the server's power state or settings.
 
 Output: `<pathset>/inventory/<hostname>/nic-inventory.{yaml,json}`,
 `storage-inventory.{yaml,json}`
@@ -37,55 +34,59 @@ Both documents include a schema version (`schema_version` / `SchemaVersion`).
 The storage inventory keys use vendor-neutral names (`BmcAddress`,
 `SlotType`, `ControllerId`).
 
-Some cards advertise a port link via the BMC that does not actually exist
-(HTTP 404), which can produce a port-query warning. Collection continues, and
-that port is filled in from the device function values and (if present)
-supplementary EthernetInterfaces values. If there is no supplementary
-information, some values may be empty —
-see [troubleshooting.en.md](troubleshooting.en.md#inventory).
+On some systems, iDRAC returns a link to a port resource that does not
+exist (HTTP 404). Collection continues. When possible, UPI Forge fills in
+link status and speed from `EthernetInterfaces`. Some fields may remain
+empty. See [Inventory warnings](troubleshooting.en.md#inventory).
 
-Note: the storage by-path value is an **expected value** confirmed only down
-to the PCI address. The suffix (`-nvme-1`, etc.) is attached by the kernel,
-so always confirm it with a live boot.
+The storage inventory can only **estimate disk paths** from the PCI
+address. The kernel adds suffixes such as `-nvme-1`. Always confirm the
+full path with a live boot.
 
-### 2. live-boot — boot the base image and measure
+### 2. live-boot — verify NIC names and disk paths
 
-After publishing the full ISO made by `prepare` to the web server:
+> **Warning:** `live-boot` forcibly powers off running servers. Without a
+> node selection, it targets the entire group. Confirm that it is safe to
+> interrupt service and start with one node.
+
+Publish the shared ISO on your web server. Adjust the directory and node
+name for your environment.
 
 ```bash
-upi-forge live-boot
-upi-forge --pathset <name> live-boot    # to survey a group that is not active
+install -m 0644 coreos-x86_64.iso /var/www/html/iso/
+upi-forge live-boot worker4.mycluster.example.com
 ```
 
-This boots each node from the shared ISO via iDRAC Virtual Media. Connect
-with the iDRAC Virtual Console (entering just the emergency mode is enough)
-and check the following.
+To select a different group, use `upi-forge --pathset <name> live-boot <node>`.
+Run the following commands in the iDRAC Virtual Console. You can also run
+them in emergency mode.
 
 ```bash
 ip -br link                 # NIC names and link state
 ls -l /sys/class/net/       # NIC ↔ PCI address mapping
-ls -l /dev/disk/by-path/    # disk by-path (osDisk, Butane targets)
+ls -l /dev/disk/by-path/    # OS disk and disks used by RAID or Butane
 ```
 
-Cross-referencing with the MAC addresses from the inventory lets you confirm
-which name corresponds to which physical port.
+Match the MAC addresses against the inventory to identify each physical port.
 
-### 3. Apply to the configuration
+### 3. Update the configuration
 
-Write `pathset.yaml` (osDisk, activeNIC/bond) and `nics.csv` with the
-measured values, then proceed to the `ignition` step. The node used for the
-survey has nothing installed yet, so you can leave it as is.
+Update `disk.osDisk` and either `network.activeNIC` or `network.bond` in
+`pathset.yaml`, then update `nics.csv`. For RAID, verify on each node that
+none of the disks listed in `disk.raid` or the Butane file is the OS disk.
+Move nodes with different layouts into separate groups before running `ignition`.
 
 ## VM
 
-`live-boot` is iDRAC-only, so it does not apply to VMs. Mount the base image
-as a virtual CD/DVD in the hypervisor, boot it, and check with the same
-commands as above. Because VMs cloned from the same template have an
-identical layout, checking just one is often enough.
+`live-boot` requires iDRAC. For a VM, mount the shared ISO as a virtual
+CD/DVD in the hypervisor, boot the VM, and run the same commands. If the
+VMs share a template, confirm that their disk and NIC layouts also match.
 
 ## Full sequence summary
 
 ```text
-prepare → publish full ISO → [bare metal: inventory] → boot base image and measure
-        → write pathset.yaml/nics.csv → ignition → iso → boot (or manual mount)
+prepare → Bare metal: inventory → publish shared ISO → live-boot
+        → VM: mount the shared ISO and boot
+
+Verify hardware → update pathset.yaml and nics.csv → ignition → iso → boot for installation
 ```

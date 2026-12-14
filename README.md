@@ -2,24 +2,23 @@
 
 **한국어** | [English](README.en.md)
 
-OpenShift 클러스터에 **UPI 방식으로 worker 노드를 추가**하는 작업을
-자동화하는 도구입니다. RHCOS 이미지 준비부터 노드별 Ignition/NMState 생성,
-노드별 설치 ISO 생성, iDRAC9/iDRAC10 Redfish Virtual Media 부팅까지 단일 실행
-파일 하나로 처리합니다.
+UPI Forge는 OpenShift 클러스터에 UPI(User-Provisioned Infrastructure) 방식으로
+worker 노드를 추가하는 작업을 자동화합니다. 하나의 실행 파일로 RHCOS 이미지
+준비, 노드별 Ignition·NMState 및 설치 ISO 생성, iDRAC 가상 미디어 부팅을
+처리합니다.
 
 ```text
-prepare → ignition → iso → (웹 서버 게시) → boot
+prepare → ignition → iso → 베어메탈: ISO 게시 후 boot
+                         → VM: 가상 CD/DVD로 ISO 마운트 후 부팅
 ```
 
-- **폐쇄망(disconnected) 환경 우선**: 외부 라이브러리 의존이 없어 인터넷이
-  없는 bastion에서도 소스만으로 빌드됩니다. 런타임에도 `oc`, `butane`,
-  `coreos-installer` 외의 외부 명령이 필요 없습니다.
-- **실행 전 사고 방지 검증**: 노드 hostname의 클러스터 도메인 일치, DNS
-  정방향/역방향 등록, 기존 산출물의 출처(어느 노드·어느 클러스터용인지)를
-  실행 전에 검증해, 다른 클러스터의 노드를 부팅하거나 오래된 인증서로
-  설치하는 사고를 막습니다.
-- **VM과 베어메탈 공용**: 같은 흐름으로 VM(수동 ISO 마운트)과
-  베어메탈(iDRAC9/iDRAC10 자동 부팅)을 모두 지원합니다.
+- **폐쇄망(disconnected) 지원**: 외부 Go 모듈이 없어 인터넷에 연결되지 않은
+  bastion에서도 빌드할 수 있습니다. 실행 시 사용하는 외부 명령은 `oc`,
+  `butane`, `coreos-installer`입니다.
+- **설치 전 검증**: 노드의 도메인과 DNS 등록 상태를 확인합니다. 설치 ISO를
+  만들기 전에 기존 Ignition이 대상 노드와 클러스터에 맞는지 검사합니다.
+- **VM과 베어메탈 지원**: VM에서는 ISO를 직접 마운트하고, 베어메탈에서는
+  iDRAC9 또는 iDRAC10의 Redfish Virtual Media를 통해 부팅합니다.
 
 > 이 저장소의 예시 도메인(`mycluster.example.com`)과 IP(`192.0.2.x`,
 > `203.0.113.x` — 문서용 예약 대역)는 모두 자리표시자입니다. 환경에 맞게
@@ -30,11 +29,15 @@ prepare → ignition → iso → (웹 서버 게시) → boot
 | 항목 | 설명 |
 |---|---|
 | Go | 1.23 이상 (빌드 시에만 필요) |
-| `oc` | release 이미지 조회와 추출, 클러스터 사전 점검 |
-| `butane` | pathset에 `.bu` 파일이 있을 때만 필요 |
-| `coreos-installer` | `upi-forge prepare`가 release 이미지에서 자동으로 준비 |
-| 웹 서버 | 생성한 ISO와 rootfs를 iDRAC에 제공 (베어메탈/rootfs 모드) |
-| iDRAC | **iDRAC10**: 실기 검증됨(PowerEdge R670). **iDRAC9**: 현장에서 검증한 Redfish 스크립트 절차를 옮긴 드라이버로, Go 드라이버 자체의 실기 검증은 예정입니다. pathset의 `bmc.type`으로 종류를 지정하며 기본값은 `idrac10`입니다. iDRAC8 이하는 Redfish 경로가 달라 동작을 보장하지 않습니다 |
+| `oc` | 릴리스 이미지 조회·추출 및 클러스터 사전 점검 |
+| `butane` | `pathset.yaml`에서 `butane`으로 파일을 지정하거나 `disk.raid`를 구성한 경우 필요 |
+| `coreos-installer` | `upi-forge prepare`가 릴리스 이미지에서 추출 |
+| 웹 서버 | 베어메탈에서는 iDRAC에 ISO를 제공하고, rootfs 분리 모드에서는 VM을 포함한 대상 노드에 rootfs 이미지를 제공 |
+| iDRAC | 베어메탈에서 `bmc.type`으로 `idrac10`(기본값) 또는 `idrac9` 선택 |
+
+iDRAC10은 PowerEdge R670에서 검증했습니다. iDRAC9 드라이버는 현장에서 사용한
+Redfish 스크립트를 기반으로 구현했으며, Go 드라이버 자체는 아직 실제 장비에서
+검증하지 않았습니다. iDRAC8 이하는 동작을 보장하지 않습니다.
 
 `jq`, `openssl`, `curl`, `python3` 등은 필요하지 않습니다.
 실행 환경은 Linux를 기준으로 합니다(Windows/macOS는 빌드·개발만 지원).
@@ -56,44 +59,55 @@ make
 필요할 때만 쓰는 타깃: `make build`(검사 생략, 빌드만),
 `make dist`(실행 파일 + configs 배포용 tar.gz), `make help`(전체 목록).
 
-폐쇄망(disconnected) 환경에 반입할 때에도 저장소를 복사한 뒤
-`go build ./cmd/upi-forge` 한 번이면
-됩니다. 모듈 다운로드 단계가 없습니다.
+폐쇄망에서는 소스 코드를 복사한 뒤 `go build ./cmd/upi-forge`로 빌드할 수
+있습니다. 별도의 모듈 다운로드는 필요하지 않습니다.
 
 ## 빠른 시작
 
+예시 `configs/`를 `/opt/upi-forge/configs/`로 복사하고 도메인, IP, 작업할
+하드웨어 그룹(`pathsets.active`)을 설정하세요. 기본 예시는 VM용입니다.
+아래 명령은 `upi-forge`가 `PATH`에 있다고 가정합니다.
+
 ```bash
-# 1. 설정 준비: configs/ 를 복사해 도메인·IP·pathset 값을 채웁니다.
-#    (docs/configuration.md 참고)
-
-# 2. 설정 경로를 환경 변수로 지정하고 점검 (외부 접속 없음)
 export UPI_FORGE_CONFIG=/opt/upi-forge/configs/upi-forge.yaml
-upi-forge config
-
-# 3. 산출물이 쌓일 작업 디렉터리에서 이미지·도구 준비
+upi-forge config                # 외부 접속 없이 설정 확인
+mkdir -p /opt/upi-work
 cd /opt/upi-work
 upi-forge prepare
-
-# 4. (베어메탈) 하드웨어 실측 → pathset.yaml/nics.csv 작성
-upi-forge inventory        # iDRAC 참고 정보
-upi-forge live-boot        # 기본 이미지로 부팅해 NIC/디스크 실측
-
-# 5. 노드별 Ignition/NMState 생성 (DNS·hostname 검증 포함)
-upi-forge ignition
-
-# 6. 노드별 설치 ISO 생성 (기존 산출물 출처 검증 포함)
-upi-forge iso
-
-# 7. 게시 후 부팅
-install -m 0644 ./*.iso /var/www/html/iso/
-upi-forge boot             # 베어메탈: iDRAC Virtual Media 부팅
-                           # VM: 생성된 ISO를 가상 CD/DVD로 마운트
-
-# 8. 설치 후 가상 미디어 정리
-upi-forge eject
 ```
 
-환경 변수 대신 명령마다 `--config <경로>`를 지정해도 됩니다.
+새 하드웨어 그룹은 먼저 [NIC 이름과 디스크 경로를 확인](docs/hardware-survey.md)하세요.
+VM에서는 공용 ISO를 직접 마운트합니다. **베어메탈에서만** 아래 명령을 실행합니다.
+게시 경로는 웹 서버 설정에 맞게 바꾸세요.
+
+> **주의:** `live-boot`와 `boot`는 켜져 있는 대상 서버의 전원을 강제로 끕니다.
+> 노드를 지정하지 않으면 선택한 그룹 전체가 대상입니다. 실행 대상과 서비스 중단
+> 가능 여부를 확인한 뒤 아래 예시처럼 한 대에서 먼저 실행하세요.
+
+```bash
+upi-forge inventory
+install -m 0644 coreos-x86_64.iso /var/www/html/iso/
+upi-forge live-boot worker4.mycluster.example.com
+```
+
+확인한 값을 `pathset.yaml`과 `nics.csv`에 반영한 뒤 노드별 설치 파일을 만듭니다.
+
+> **데이터 삭제 주의:** 설치 시 `disk.raid`에 지정한 디스크는 초기화됩니다.
+> 제공된 베어메탈 예시의 Butane 파일도 데이터 디스크를 초기화합니다.
+> OS 디스크와 보존할 데이터가 있는 디스크가 포함되지 않았는지 확인하세요.
+
+```bash
+upi-forge ignition
+upi-forge iso
+```
+
+- **rootfs 분리 모드**: VM과 베어메탈 모두 부팅 전에 `coreos-x86_64-rootfs.img`를
+  `iso`가 안내한 URL에서 내려받을 수 있도록 게시하세요.
+- **VM**: 노드별 ISO를 가상 CD/DVD로 마운트해 부팅하고 설치 후 분리하세요.
+- **베어메탈**: `iso`가 안내한 노드별 ISO를 게시한 뒤 `upi-forge boot`를
+  실행하세요. 설치가 끝나면 `upi-forge eject`로 가상 미디어를 분리하세요.
+
+환경 변수 대신 명령 앞에 `--config <경로>`를 지정해도 됩니다.
 
 ## 문서
 
@@ -119,30 +133,28 @@ upi-forge eject
 | `upi-forge eject [--from HOST] [NODE ...]` | 가상 미디어 분리 및 정리 (`--address IP [--bmc-type idrac9]`로 한 대만 직접 지정 가능) |
 | `upi-forge version` | 빌드 버전 확인 |
 
-각 명령은 `upi-forge <명령> -h`로 상세 도움말을 제공합니다.
-BMC 명령(boot/live-boot/eject/inventory)은 NODE 인자로 특정 노드만
-처리할 수 있고, pathset의 `bmc.samePassword`(공통 비밀번호 1회 입력)와
-`bmc.parallel`(노드 동시 처리)을 지원합니다 —
-[docs/configuration.md](docs/configuration.md) 참고.
-`--from HOST`와 `NODE ...`는 서로 배타적이며 함께 사용할 수 없습니다.
-전역 옵션 `--debug`를 켜면 실행되는 외부 명령과 Redfish 요청이 그대로
-출력됩니다(토큰·비밀번호 제외) —
-[docs/troubleshooting.md](docs/troubleshooting.md) 참고.
+상세 도움말은 `upi-forge <명령> -h`로 확인하세요.
+BMC 명령(`boot`, `live-boot`, `eject`, `inventory`)은 `NODE`로 특정 노드를
+선택할 수 있습니다. `--from HOST`와 `NODE ...`는 함께 사용할 수 없습니다.
+공통 비밀번호와 병렬 실행은 [BMC 설정](docs/configuration.md#bmc)을 참고하세요.
+
+외부 명령과 인자, Redfish 요청 메서드와 URL은 `upi-forge --debug boot`처럼
+전역 옵션 `--debug`를 지정하면 확인할 수 있습니다.
+[상세 로그 확인](docs/troubleshooting.md#상세-로그-확인)을 참고하세요.
 
 ## 안전 규칙
 
-운영 사고와 직결되는 규칙은 도구가 강제합니다.
-
-- 기존 Ignition과 노드별 ISO는 **덮어쓰지 않습니다** (재사용은 내용이 같을 때만).
-- 노드 hostname이 FQDN이면 도메인이 `cluster.domain`과 일치해야 합니다
-  — 다른 클러스터의 nodes.csv를 실수로 쓰는 사고를 막습니다.
-- `nodes.csv`와 `idracs.csv`의 hostname 일대일 대응을 검사합니다
-  — 다른 장비를 부팅하는 사고를 막습니다.
-- 기존 Ignition은 hostname·MCS 주소·MCS 인증서까지 현재 클러스터와
-  대조합니다 — 재구축된 클러스터의 오래된 산출물을 걸러냅니다.
-- 부트 순서에서 Virtual CD/DVD를 제외해 설치 후 무한 재부팅을 막습니다.
-- iDRAC 비밀번호는 파일에 저장하지 않고 실행 시 입력받습니다
-  (자동화는 환경 변수 `UPI_FORGE_IDRAC_PASSWORD` 사용).
+- 기존 Ignition과 노드별 ISO는 덮어쓰지 않습니다. NMState YAML만 내용이
+  같을 때 재사용합니다.
+- 노드 이름이 FQDN이면 `cluster.domain`에 속하는지 확인합니다.
+- 베어메탈에서는 `nodes.csv`와 `idracs.csv`의 노드 이름이 일대일로
+  대응하는지 검사합니다.
+- `iso`는 Ignition의 노드 이름과 MCS 주소를 확인하고, 기본적으로 MCS 인증서를
+  현재 클러스터의 인증서와 대조합니다.
+- 설치 후 ISO로 다시 부팅되지 않도록 부팅 순서에서 가상 CD/DVD 제외를 시도합니다.
+  변경할 수 없으면 경고 후 일회성 부팅을 계속합니다. 설치 후 가상 미디어를 분리하세요.
+- iDRAC 비밀번호는 설정 파일에 저장하지 않습니다. 실행할 때 입력하거나
+  환경 변수 `UPI_FORGE_IDRAC_PASSWORD`로 전달하세요.
 
 자세한 동작은 [docs/validation.md](docs/validation.md)를 보세요.
 

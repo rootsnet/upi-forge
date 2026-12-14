@@ -155,6 +155,30 @@ func runIgnition(ctx context.Context, app *App, args []string) error {
 		return fmt.Errorf("pathset의 Butane 파일을 읽을 수 없습니다: %s", butanePath)
 	}
 
+	// disk.raid가 있으면 Butane을 생성해 임시 파일로 두고, 손으로 쓴 butane
+	// 파일과 동일한 병합 경로로 처리합니다. 생성분은 노드와 무관하므로 한
+	// 번만 만듭니다.
+	var raidButaneFile string
+	if len(ps.Disk.RAID) > 0 {
+		doc, gerr := ps.RAIDButane()
+		if gerr != nil {
+			return gerr
+		}
+		f, err := os.CreateTemp("", "upi-forge-raid-*.bu")
+		if err != nil {
+			return fmt.Errorf("disk.raid Butane 임시 파일을 만들지 못했습니다: %w", err)
+		}
+		raidButaneFile = f.Name()
+		defer os.Remove(raidButaneFile)
+		if _, err := f.WriteString(doc); err != nil {
+			f.Close()
+			return fmt.Errorf("disk.raid Butane을 쓰지 못했습니다: %w", err)
+		}
+		if err := f.Close(); err != nil {
+			return fmt.Errorf("disk.raid Butane을 쓰지 못했습니다: %w", err)
+		}
+	}
+
 	for _, host := range targets {
 		logx.Section("Ignition 준비: %s", host)
 
@@ -166,12 +190,19 @@ func runIgnition(ctx context.Context, app *App, args []string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", host, err)
 		}
+		if raidButaneFile != "" {
+			logx.Info("정보: disk.raid 생성 Butane 병합 (%d개 배열)", len(ps.Disk.RAID))
+			if err := doc.MergeButane(ctx, cfg.Tools.Butane, raidButaneFile); err != nil {
+				return fmt.Errorf("%s: disk.raid 병합: %w", host, err)
+			}
+		}
 		if butanePath != "" {
 			logx.Info("정보: pathset Butane 병합: %s", butanePath)
 			if err := doc.MergeButane(ctx, cfg.Tools.Butane, butanePath); err != nil {
 				return fmt.Errorf("%s: %w", host, err)
 			}
-		} else {
+		}
+		if raidButaneFile == "" && butanePath == "" {
 			logx.Info("정보: pathset Butane 없음")
 		}
 		if err := doc.Validate(cfg.MCSSource()); err != nil {

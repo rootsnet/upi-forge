@@ -1,177 +1,187 @@
-# 자주 만나는 오류와 대처
+# 문제 해결
 
 **한국어** | [English](troubleshooting.en.md)
 
-오류 메시지 자체에 확인할 항목이 안내되지만, 상황별 배경을 함께 정리합니다.
-검증 관련 오류(도메인·DNS·산출물 출처)는 [validation.md](validation.md)를
-먼저 보세요.
+화면이나 로그에 표시된 오류 문구로 해당 항목을 찾으세요. 도메인, DNS,
+기존 Ignition 파일의 검증 기준은 [사전 검증](validation.md)을 참고하세요.
 
 ## 설정·시작 단계
 
-**`cluster.domain이 비어 있습니다` / `알 수 없는 키` (줄 번호 포함)**
-설정 파일의 필수 값 누락 또는 오타입니다. 오타는 조용히 무시되지 않고
-전부 오류로 잡힙니다. `upi-forge config`로 읽힌 값을 확인하세요.
+**`cluster.domain이 비어 있습니다` / `알 수 없는 설정 키입니다`**
 
-**`pathsets.active와 pathset.yaml의 name이 다릅니다`**
-pathset 디렉터리 이름과 `pathset.yaml`의 `name`은 일치해야 합니다.
+필수 값과 오류에 표시된 줄의 키 이름을 확인하세요. 수정한 뒤
+`upi-forge config`로 설정을 다시 읽어 보세요.
+
+**`pathset 이름이 디렉터리와 다릅니다`**
+
+선택한 디렉터리 이름과 `pathset.yaml`의 `name`이 일치하는지 확인하세요.
 
 **`workspace.tmpDir가 작업 디렉터리 밖을 가리킵니다`**
-`tmpDir`는 prepare가 디렉터리 전체를 삭제하는 경로라 작업 디렉터리 안으로
-제한됩니다(심볼릭 링크로 밖을 가리키는 경우 포함). 설정을 확인하세요.
+
+`prepare`는 임시 디렉터리 전체를 삭제합니다. `tmpDir`에는 작업 디렉터리 안의
+전용 하위 경로를 지정하세요. 외부로 연결되는 심볼릭 링크도 사용할 수 없습니다.
 
 ## prepare
 
-**`oc 명령을 찾을 수 없습니다`**
-`oc`가 PATH에 없거나 `tools.oc` 경로가 잘못됐습니다.
+**`필수 명령을 찾을 수 없습니다`**
 
-**`현재 oc 로그인 대상이 설정과 다릅니다`**
-다른 클러스터에 로그인된 상태입니다. `oc login` 후 다시 실행하세요.
+`oc`가 `PATH`에 있는지, `tools.oc`에 올바른 경로를 지정했는지 확인하세요.
 
-**release 이미지 추출 실패**
-pull secret 경로(`registry.pullSecret`)와 mirror registry 주소
-(`registry.registry`)를 확인하세요. 폐쇄망(disconnected) 환경에서는
-mirror registry에 해당 버전의 release 이미지가 있어야 합니다.
+**`설정의 대상 클러스터와 현재 oc 로그인 대상이 다릅니다`**
+
+`oc whoami --show-server` 결과와 `cluster.apiURL`을 비교하세요. `prepare`는
+`cluster.version`을 지정한 경우에만 클러스터 미러 설정 없이 계속할 수 있습니다.
+`ignition`을 실행하기 전에는 대상 클러스터에 로그인하세요.
+
+**릴리스 이미지 추출 실패**
+
+`registry.pullSecret` 경로와 미러에 게시한 이미지 버전을 확인하세요.
+폐쇄망(disconnected)에서는 `upi-forge --debug prepare`로 실제 조회 주소와
+[미러 설정](configuration.md#릴리스-이미지와-미러-선택)을 대조하세요.
 
 ## ignition
 
-**`MCS에 연결할 수 없습니다: api-int.mycluster.example.com:22623`**
-bastion에서 MCS(22623/tcp)에 접근할 수 있어야 인증서를 수집합니다.
-방화벽과 `api-int` DNS 등록을 확인하세요.
+**`MCS에 연결할 수 없습니다`**
+
+bastion에서 `api-int` DNS 레코드와 MCS 포트(기본값 22623/tcp)에 대한
+방화벽 설정을 확인하세요.
 
 **`Butane 렌더에 실패했습니다`**
-pathset의 `.bu` 문법 오류이거나 `butane` 버전이 스펙과 맞지 않습니다.
-`butane --strict <파일>`로 직접 확인해 보세요.
+
+`butane` 실행 파일의 경로와 버전을 확인하세요. 직접 지정한 파일은
+`butane --strict <파일>`로 검사합니다. `disk.raid`만 설정한 경우에도
+`butane`이 필요합니다. 이때는 생성된 임시 파일이 아니라
+[RAID 설정](configuration.md#diskraid-선택-데이터-raid)을 확인하세요.
 
 **`storage.files에 중복 path가 있습니다`**
-pathset Butane이 템플릿과 같은 파일(예: `/etc/hostname`)을 정의했습니다.
-Butane에서 해당 항목을 제거하세요.
 
-**`이미 있습니다` (기존 .ign/.yaml)**
-덮어쓰기 금지 규칙입니다. 다시 만들려는 노드의 산출물을 직접 삭제한 뒤
-실행하세요. 부분 실패 후 재실행할 때도 같습니다 — 이미 정상 생성된
-노드의 파일을 지우거나, 남길 노드만 새 pathset으로 나누세요.
+Butane 파일과 템플릿에서 같은 경로(예: `/etc/hostname`)를 정의했는지
+확인하고 중복 항목을 제거하세요.
+
+**`출력 파일이 이미 있습니다` / `기존 NMState YAML의 내용이 달라 덮어쓰지 않습니다`**
+
+`ignition`은 그룹 전체를 처리합니다. 다시 만들 파일은 작업 디렉터리 밖에
+백업하세요. 일부 노드만 다시 생성하려면 해당 노드로 별도 그룹을 구성하세요.
+내용이 같은 NMState YAML은 그대로 재사용할 수 있습니다.
 
 ## iso
 
-**`full ISO가 없습니다. 먼저 upi-forge prepare를 실행하세요`**
-작업 디렉터리가 다르거나 prepare를 건너뛴 경우입니다. 산출물이 있는
-디렉터리에서 실행하는지 확인하세요.
+**`full ISO가 없습니다` / `rootfs ISO가 없습니다`**
+
+작업 디렉터리와 ISO 모드를 확인하세요. `prepare --skip-rootfs-split`으로
+full ISO만 준비했다면 `iso --full`을 사용하거나 `prepare`로 분리 이미지를 준비하세요.
 
 **`rootfs 분리 모드에 필요한 rootfs URL이 비어 있습니다`**
-rootfs 모드는 웹 서버 설정(`webServer`)이 필수입니다(VM 대상이어도).
 
-**기존 Ignition 출처 오류 (`hostname이 대상 노드와 다릅니다` 등)**
-[validation.md](validation.md)의 산출물 출처 검증 절을 보세요. 원칙은
-"해당 노드의 기존 산출물 삭제 → `ignition`부터 재생성"입니다.
+VM도 rootfs 분리 모드에서는 웹 서버가 필요합니다. `webServer` 설정을 확인하세요.
+
+**`기존 Ignition의 hostname이 대상 노드와 다릅니다`**
+
+[산출물 출처 검증](validation.md)을 참고하세요. 대상 노드와 클러스터를
+확인한 뒤 기존 파일을 별도로 보관하고 `ignition`부터 다시 실행하세요.
 
 ## inventory
 
-**`BMC가 광고한 포트 리소스가 없습니다(HTTP 404)` 경고**
-일부 NIC 카드나 펌웨어는 장치 기능에서 광고한 포트 리소스를 실제로
-제공하지 않아 HTTP 404를 반환합니다. 이 경우 수집은 계속됩니다: 해당
-포트는 장치 기능 값을 사용하고, 대응하는 EthernetInterfaces 항목이
-있으면 링크 상태와 속도를 보충합니다. 보충 정보를 찾지 못한 항목은
-일부 값이 비어 있을 수 있으므로, 최종 NIC 정보는 원래 절차대로
-`live-boot` 실측으로 확정하세요. 404 이외의 오류(인증·권한·서버 오류)는
-실제 문제로 보고 수집을 중단합니다.
+**`BMC가 광고한 포트 리소스가 없습니다(HTTP 404)`**
+
+일부 NIC는 장치 기능에 표시된 포트 리소스를 제공하지 않습니다. 이 경우
+수집을 계속하며 `EthernetInterfaces`에 해당 포트가 있으면 링크 상태와
+속도를 보충합니다. 일부 값은 비어 있을 수 있으므로 `live-boot`로 확인하세요.
+포트 조회 중 404 이외의 오류가 발생하면 수집을 중단합니다.
 
 ## boot / live-boot / eject
 
-**`ISO URL 사전 접근 확인 실패`**
-웹 서버 주소·방화벽을 확인하세요. iDRAC 관리망에서 웹 서버에 접근
-가능해야 합니다(GET Range 요청, HTTP 200/206). 환경 특성으로 확인이
-어려우면 `--skip-iso-check`.
+**`ISO 파일에 접근할 수 없습니다`**
 
-**`Redfish 세션 생성 실패 (HTTP 401/403)`**
-iDRAC 계정·비밀번호·계정 잠금·Login 권한을 확인하세요. 비밀번호 환경
-변수(`UPI_FORGE_IDRAC_PASSWORD*`)를 쓰는 경우 변수 이름 규칙(대문자,
-`.`→`_`)을 확인하세요.
+실행 호스트와 iDRAC 양쪽에서 웹 서버에 접근할 수 있는지 확인하세요.
+실행 호스트의 사전 검사만 실패한다면 [ISO URL 접근 확인](validation.md)을
+참고하세요.
+
+**`Redfish 세션 생성 실패` (HTTP 401/403)**
+
+iDRAC 계정, 비밀번호, 계정 잠금 및 Login 권한을 확인하세요. 노드별 환경 변수는
+노드 이름의 `.`과 `-`를 `_`로 바꾸고 대문자로 표기합니다.
+`bmc.samePassword: true`이면 노드별 변수를 무시합니다.
 
 **`HTTP 429` (세션 수 제한)**
-iDRAC의 활성 세션이 가득 찼습니다. iDRAC 웹 UI에서 미사용 세션을
+
+iDRAC의 활성 세션 수를 확인하세요. iDRAC 웹 UI에서 미사용 세션을
 정리하세요. UPI Forge는 정상 종료, 오류 발생, Ctrl+C 중단 시 자기 세션
 삭제를 시도하고, 삭제가 확인되지 않으면 경고합니다. 이 경고가 나오거나
 세션 수가 줄지 않으면 BMC의 활성 세션을 직접 확인하세요. 다른 도구가
 남긴 세션은 UPI Forge에서 확인할 수 없습니다.
 
-**`Virtual Media 장치 목록을 조회하지 못했습니다 … (HTTP 404)`** (iDRAC9)
-`eject --address`로 iDRAC9 장비를 지정하면서 `--bmc-type idrac9`를 생략하면
-iDRAC10 경로를 조회해 404가 납니다. CSV 경로에서는 pathset의 `bmc.type`을
-확인하세요. iDRAC9 드라이버는 System이 광고한 경로 → `Systems` 표준 경로
-→ `Managers` 구형 경로 순으로 404일 때만 다음 후보를 시도하며, 그 밖의
-오류(인증·서버 오류)는 실제 문제로 보고 중단합니다.
+**`Virtual Media 장치 목록을 조회하지 못했습니다` (HTTP 404, iDRAC9)**
 
-**`SCP Import 작업이 … 끝나지 않았습니다` / `… 실패했습니다`** (iDRAC9)
-iDRAC9의 원타임 부트 설정은 SCP Import 작업으로 이루어집니다. 도구는
-작업 상태가 `Completed`이고, `PercentComplete`를 제공하는 펌웨어에서는
-진행률이 100%가 된 뒤에만 전원을 켭니다. 작업이 실패
-(`Exception`, `CompletedWithErrors`, `TaskStatus=Critical` 등)하거나
-5분 안에 끝나지 않으면 전원을 켜지 않고 중단합니다. 메시지에 나온 작업
-경로(`/redfish/v1/TaskService/Tasks/JID_…`)를 iDRAC Job Queue에서 확인해
-정리한 뒤 해당 노드만 다시 실행하세요(`upi-forge boot <hostname>`).
-중단 시점에 서버는 꺼진 상태로 남으며, 재실행은 꺼진 서버에 전원 끄기를
-다시 보내지 않으므로 그대로 이어서 실행하면 됩니다.
-작업 조회가 401/403이면 iDRAC 계정 권한을 확인하세요(SCP Import에는
-Configure 권한이 필요합니다).
+`eject --address`에는 `--bmc-type idrac9`를 지정하고, CSV를 사용할 때는
+`pathset.yaml`의 `bmc.type`을 확인하세요. iDRAC9는 장비가 제공한 경로,
+`Systems` 경로, `Managers` 경로 순으로 조회합니다. 404일 때만 다음 경로를
+시도하고 그 밖의 오류가 발생하면 중단합니다.
 
-**`부트 설정을 확인하지 못했습니다`** (iDRAC9)
-작업 위치를 알 수 없는 펌웨어에서 결과 속성(DellAttributes)을 읽어
-확인하는 경로가 인증·서버 오류나 응답 지연으로 실패한 경우입니다.
-`redfish.attributeWaitSeconds`를 늘리거나 iDRAC 상태를 확인한 뒤 다시
-실행하세요. 확인 경로 자체가 없는 구형 펌웨어(HTTP 404)는 경고만 남기고
-진행하므로, 이때는 iDRAC Virtual Console에서 ISO 부팅을 직접 확인하세요.
+**SCP Import 실패 또는 시간 초과(iDRAC9)**
 
-**`부트 순서 Settings 리소스가 없어 … 건너뜁니다`** (iDRAC9)
-평상시 부트 순서에서 가상 CD/DVD를 빼는 보호 단계를 이 펌웨어에서는
-수행할 수 없어 건너뛴 것입니다. 설치는 원타임 부트로 정상 진행되며,
-설치 후 `upi-forge eject`와 BIOS 부트 순서 확인이 ISO 재부팅의
-방어선입니다.
+로그에서 `원타임 Virtual CD/DVD 부트 설정(SCP Import)이 실패했습니다` 또는
+`SCP Import 작업이`로 시작하는 메시지를 확인하세요. 작업을 추적할 수 있으면
+상태가 `Completed`이고, 진행률을 제공하는 경우 `PercentComplete`가 100이 된
+뒤에만 전원을 켭니다. 작업 실패 또는 5분 초과 시 전원 켜기를 요청하지 않습니다.
 
-**중간 노드에서 실패**
-실패 시점에 `--from <hostname>` 재개 명령이 안내됩니다. 원래 실행에
-쓴 옵션(`--skip-iso-check` 등)도 안내에 포함됩니다.
+iDRAC Job Queue에서 해당 작업과 서버 전원 상태를 확인한 뒤 문제가 발생한
+노드만 다시 실행하세요. HTTP 401/403이면 계정의 SCP Import 권한을 확인하세요.
 
-**병렬 실행(`bmc.parallel`)에서 일부 노드 실패**
-나머지 노드는 끝까지 진행되고, 마지막에 실패 노드 목록과 그 노드만
-다시 실행하는 명령(예: `upi-forge boot worker5 worker7`)이 안내됩니다.
-원인은 pathset의 `logs/<명령>-<실행시각>-<고유값>/<hostname>.log`에서
-확인하세요. 순차 실행에서 화면에 표시되는 노드별 출력 전체가
-들어 있습니다(`--debug`를 켰다면 상세도 포함). 병렬에서는 실패가
-순서와 무관하게 흩어지므로 `--from`이 아니라 NODE 인자로 재시도합니다.
+**`부트 설정을 확인하지 못했습니다` (iDRAC9)**
 
-**부트 순서 관련 경고가 나오지만 계속 진행됨**
-의도된 동작입니다. 부트 순서 표현은 장비·펌웨어마다 달라, 이 보호 단계가
-실패해도 설치는 원타임 부트로 계속합니다. 설치 후 `eject`와 부트 설정
-확인이 무한 재부팅의 최종 방어선입니다.
+작업 위치가 없거나 등록 유예 시간 동안 작업이 계속 404를 반환하면
+`DellAttributes`에서 일회성 부팅 설정을 확인합니다. 인증 오류나 지속적인
+서버 오류, 조회 시간 초과로 중단되면 권한과 응답 상태를 확인하세요.
+응답이 느리면 `redfish.attributeWaitSeconds`를 조정하세요.
 
-**설치가 끝났는데 노드가 다시 설치 화면으로 부팅함**
-가상 미디어가 아직 연결되어 있습니다. `upi-forge eject`를 실행하세요.
+확인 경로가 없거나(HTTP 404) 조회한 값이 제한 시간 안에 바뀌지 않으면
+경고 후 계속합니다. iDRAC Virtual Console에서 실제 ISO 부팅 여부를 확인하세요.
+
+**부팅 순서 변경 경고**
+
+`부트 순서 Settings 리소스가 없어` 등의 경고는 가상 CD/DVD를 일반 부팅
+순서에서 제외하지 못했다는 뜻입니다. 도구는 일회성 부팅을 계속 시도합니다.
+설치 후 `upi-forge eject`로 가상 미디어를 분리하고 BIOS 부팅 순서를 확인하세요.
+
+**순차 실행 중 실패**
+
+그룹 전체를 처리하던 중이라면 실패한 노드부터 재개합니다. 예를 들어
+`upi-forge boot --from worker5.mycluster.example.com`을 실행합니다.
+노드를 직접 지정했다면 남은 노드만 나열한 재시도 명령을 사용하세요.
+
+**병렬 실행 중 일부 노드 실패**
+
+다른 노드의 작업은 계속됩니다. pathset 아래
+`logs/<명령>-<실행시각>-<고유값>/<hostname>.log`에서 원인을 확인하세요.
+실패한 노드가 연속적이지 않을 수 있으므로 `--from` 대신 실행 종료 시
+표시된 명령으로 해당 노드만 재시도하세요.
+
+**설치 후 다시 설치 화면으로 부팅하는 경우**
+
+가상 미디어가 연결되어 있는지 확인하세요. 베어메탈은 `upi-forge eject`로,
 VM은 하이퍼바이저에서 가상 CD/DVD를 분리하세요.
 
 ## 설치 후
 
-**노드가 클러스터에 나타나지 않음**
-UPI 공통 절차인 CSR 승인이 필요합니다.
+**노드가 클러스터에 나타나지 않는 경우**
 
-```bash
-oc get csr | grep Pending
-oc adm certificate approve <csr-name>   # 보통 노드당 2회
+`oc get csr`로 승인 대기 중인 인증서 서명 요청을 확인하세요.
+대상 노드의 요청인지 확인한 뒤 `oc adm certificate approve <csr-name>`으로 승인하세요.
+
+## 상세 로그 확인
+
+전역 옵션 `--debug`를 명령 앞에 지정하거나 `logger.debug: true`를 설정하세요.
+아래는 `upi-forge --debug prepare`의 출력 예시입니다.
+
+```text
+debug: 실행: oc whoami
+debug: 실행: oc whoami --show-server
 ```
 
-**로그를 더 보고 싶을 때 — `--debug`**
-전역 옵션 `--debug`(또는 설정의 `logger.debug: true`)를 켜면 도구가
-실행하는 명령과 Redfish 요청을 확인할 수 있습니다.
+외부 명령과 인자, Redfish 요청 메서드와 URL, 세션 생성·삭제 결과를 확인할 수
+있습니다. Butane이 표준 오류로 보낸 메시지도 표시됩니다. 병렬 실행에서는
+노드별 로그 파일에 기록됩니다.
 
-- 모든 외부 명령을 실행 직전에 인자까지 출력: `debug: 실행: oc adm release extract ...`,
-  `debug: 실행: coreos-installer iso customize ...`
-- BMC로 보내는 모든 Redfish 요청: `debug: POST https://<주소>/redfish/v1/...`,
-  세션 생성/삭제 완료
-- 외부 명령의 stderr 중계: `debug: <명령> stderr: ...`
-
-```bash
-upi-forge --debug boot
-```
-
-동작이 예상과 다를 때 어떤 명령·요청이 나갔는지 이 로그로 대조할 수
-있습니다. 토큰과 비밀번호, Redfish 요청 본문은 debug에서도 로그에 남지
-않습니다.
+UPI Forge는 Redfish 요청 본문, 세션 토큰, 비밀번호를 디버그 로그에 출력하지
+않습니다. 로그를 공유하기 전에는 호스트 이름과 내부 주소 등 환경 정보를 확인하세요.

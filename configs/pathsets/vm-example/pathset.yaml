@@ -16,11 +16,11 @@ iso:
 
 # ── 디스크 (실측 by-path) ────────────────────────────────────────
 disk:
-  # OS 설치 디스크. Butane의 wipe 또는 RAID 대상에 절대 포함하지 마세요.
+  # OS 설치 디스크와 그 파티션은 disk.raid나 Butane의 초기화 대상에서 제외하세요.
   osDisk: "/dev/disk/by-path/pci-0000:04:00.0"
 
 # ── 추가 디스크/RAID 구성 (선택) ─────────────────────────────────
-# 이 파일이 있으면 butane으로 렌더해 공용 worker Ignition에 병합합니다.
+# butane에 파일을 지정하면 upi-forge ignition이 렌더링 결과를 노드별 Ignition에 병합합니다.
 # butane: "vm-example.bu"
 
 # ── 네트워크 ─────────────────────────────────────────────────────

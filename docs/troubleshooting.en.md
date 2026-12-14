@@ -1,197 +1,227 @@
-# Common Errors and How to Handle Them
+# Troubleshooting
 
 [한국어](troubleshooting.md) | **English**
 
-The error messages themselves guide you to the items to check, but here is
-the per-situation background as well. For validation-related errors
-(domain / DNS / artifact provenance), see
-[validation.en.md](validation.en.md) first.
+Search for the Korean message from the CLI or log file under each English
+heading. For domain, DNS, and Ignition checks, see [Preflight checks](validation.en.md).
 
-## Configuration / startup stage
+## Configuration and startup
 
-**`cluster.domain is empty` / `unknown key` (with line number)**
-A required value is missing from the config file, or a typo. Typos are not
-silently ignored — they are all caught as errors. Check the loaded values
-with `upi-forge config`.
+**Missing cluster domain or unknown key**
 
-**`pathsets.active differs from the name in pathset.yaml`**
-The pathset directory name and the `name` in `pathset.yaml` must match.
+`cluster.domain이 비어 있습니다` / `알 수 없는 설정 키입니다`
 
-**`workspace.tmpDir points outside the working directory`**
-`tmpDir` is a path that prepare deletes entirely, so it is restricted to
-inside the working directory (including the case of a symlink pointing
-outside). Check the configuration.
+Check required values and the key on the indicated line. Run `upi-forge config`
+to verify the corrected settings.
+
+**Pathset name mismatch**
+
+`pathset 이름이 디렉터리와 다릅니다`
+
+The selected directory name must match `name` in `pathset.yaml`.
+
+**Temporary directory outside the working directory**
+
+`workspace.tmpDir가 작업 디렉터리 밖을 가리킵니다`
+
+`prepare` deletes the entire temporary directory. Choose a dedicated
+subdirectory of the working directory. Do not use symbolic links that
+point outside it.
 
 ## prepare
 
-**`oc command not found`**
-`oc` is not on PATH, or the `tools.oc` path is wrong.
+**Required command not found**
 
-**`the current oc login target differs from the configuration`**
-You are logged in to a different cluster. Log in with `oc login` and run
-again.
+`필수 명령을 찾을 수 없습니다`
 
-**release image extraction failure**
-Check the pull secret path (`registry.pullSecret`) and the mirror registry
-address (`registry.registry`). In a disconnected environment, the mirror
-registry must have the release image for that version.
+Check that `oc` is on your `PATH` or set `tools.oc` to its executable path.
+
+**Logged in to the wrong cluster**
+
+`설정의 대상 클러스터와 현재 oc 로그인 대상이 다릅니다`
+
+Compare `oc whoami --show-server` with `cluster.apiURL`. Only `prepare` can
+continue without cluster mirror settings if `cluster.version` is set.
+Log in to the target cluster before running `ignition`.
+
+**Release image extraction failed**
+
+Check `registry.pullSecret` and verify that the expected image version
+is available on the mirror. In disconnected environments, compare the
+addresses printed by `upi-forge --debug prepare` with your
+[mirror settings](configuration.en.md#release-images-and-mirrors).
 
 ## ignition
 
-**`cannot connect to MCS: api-int.mycluster.example.com:22623`**
-The bastion must be able to reach the MCS (22623/tcp) to collect the
-certificate. Check the firewall and the `api-int` DNS registration.
+**Cannot connect to the MCS**
 
-**`Butane render failed`**
-A syntax error in the pathset's `.bu`, or the `butane` version does not match
-the spec. Check it directly with `butane --strict <file>`.
+`MCS에 연결할 수 없습니다`
 
-**`duplicate path in storage.files`**
-The pathset Butane defined a file that is the same as the template's (e.g.
-`/etc/hostname`). Remove that item from the Butane.
+On the bastion, check DNS resolution for `api-int` and firewall access to
+the MCS port (default: TCP 22623).
 
-**`already exists` (existing .ign/.yaml)**
-This is the no-overwrite rule. Delete the artifact of the node you want to
-regenerate and run again. The same applies when re-running after a partial
-failure — delete the files of nodes that were already generated correctly, or
-split the nodes to keep into a new pathset.
+**Butane rendering failed**
+
+`Butane 렌더에 실패했습니다`
+
+Check the `butane` executable path and version. For a custom file, run
+`butane --strict <file>`. Configuring `disk.raid` also requires `butane`.
+If you only use `disk.raid`, review the [RAID settings](configuration.en.md#diskraid-optional-data-raid)
+rather than editing the temporary file.
+
+**Duplicate file path**
+
+`storage.files에 중복 path가 있습니다`
+
+Check the Butane file and template for overlapping paths such as
+`/etc/hostname`. Remove the duplicate entry.
+
+**Existing output or conflicting NMState file**
+
+`출력 파일이 이미 있습니다` / `기존 NMState YAML의 내용이 달라 덮어쓰지 않습니다`
+
+`ignition` processes the entire group. Move files you want to regenerate
+out of the working directory first. To regenerate files for only some
+nodes, create a separate group for them. Identical NMState files can be reused.
 
 ## iso
 
-**`no full ISO. Run upi-forge prepare first`**
-The working directory is different, or prepare was skipped. Check that you are
-running in the directory that has the artifacts.
+**Missing source ISO**
 
-**`the rootfs URL required for rootfs-split mode is empty`**
-rootfs mode requires the web server configuration (`webServer`) (even for VM
-targets).
+`full ISO가 없습니다` / `rootfs ISO가 없습니다`
 
-**existing Ignition provenance errors (`hostname differs from the target
-node`, etc.)**
-See the artifact provenance validation section of
-[validation.en.md](validation.en.md). The principle is "delete that node's
-existing artifacts → regenerate starting from `ignition`."
+Check your working directory and ISO mode. If you used
+`prepare --skip-rootfs-split`, run `iso --full` or run `prepare` again to
+generate the split images.
+
+**Missing rootfs URL**
+
+`rootfs 분리 모드에 필요한 rootfs URL이 비어 있습니다`
+
+Split rootfs mode requires a web server even for VMs. Check `webServer`.
+
+**Ignition file for the wrong node**
+
+`기존 Ignition의 hostname이 대상 노드와 다릅니다`
+
+See [Preflight checks](validation.en.md). Verify the intended node and
+cluster, set aside the old files, and start again with `ignition`.
 
 ## inventory
 
-**`the port resource advertised by the BMC does not exist (HTTP 404)` warning**
-Some NIC cards or firmware do not actually provide the port resource they
-advertise in the device functions, and return HTTP 404. In this case
-collection continues: that port uses the device function values, and if there
-is a matching EthernetInterfaces entry it supplements the link state and
-speed. Items for which no supplementary information is found may have some
-empty values, so confirm the final NIC information with a `live-boot` survey
-as per the original procedure. Errors other than 404
-(authentication/permission/server errors) are treated as real problems and
+**Missing port resource (HTTP 404)**
+
+`BMC가 광고한 포트 리소스가 없습니다(HTTP 404)`
+
+Some network adapters report a link to a nonexistent port resource.
+Collection continues. If a matching `EthernetInterfaces` entry exists,
+UPI Forge uses it to fill in link status and speed. Some fields may remain
+empty. Confirm the results with `live-boot`. Other port lookup errors
 stop collection.
 
 ## boot / live-boot / eject
 
-**`ISO URL pre-reachability check failed`**
-Check the web server address and firewall. The web server must be reachable
-from the iDRAC management network (GET Range request, HTTP 200/206). If the
-check is difficult due to environment characteristics, use
-`--skip-iso-check`.
+**Cannot access the ISO**
 
-**`Redfish session creation failed (HTTP 401/403)`**
-Check the iDRAC account, password, account lockout, and Login privilege. If
-you use the password environment variables (`UPI_FORGE_IDRAC_PASSWORD*`),
-check the variable naming rule (uppercase, `.`→`_`).
+`ISO 파일에 접근할 수 없습니다`
 
-**`HTTP 429` (session count limit)**
-The iDRAC's active sessions are full. Clear unused sessions in the iDRAC web
-UI. UPI Forge attempts to delete its own session on normal exit, on error,
-and on Ctrl+C interruption, and warns if the deletion is not confirmed. If
-this warning appears or the session count does not drop, check the BMC's
-active sessions directly. UPI Forge cannot see sessions left by other tools.
+Check access to the web server from both the host running UPI Forge and
+iDRAC. If only the host-side check fails, see [ISO URL reachability](validation.en.md).
 
-**`failed to query the Virtual Media device list … (HTTP 404)`** (iDRAC9)
-If you target an iDRAC9 machine with `eject --address` but omit
-`--bmc-type idrac9`, it queries the iDRAC10 path and gets a 404. On the CSV
-path, check the pathset's `bmc.type`. The iDRAC9 driver tries the
-System-advertised path → the `Systems` standard path → the `Managers` legacy
-path in order, moving to the next candidate only on a 404; other errors
-(authentication/server errors) are treated as real problems and stop.
+**Redfish login failed (HTTP 401/403)**
 
-**`the SCP Import job did not finish …` / `… failed`** (iDRAC9)
-iDRAC9's one-time boot setting is done via an SCP Import job. The tool powers
-on only after the job status is `Completed` and, on firmware that provides
-`PercentComplete`, after progress reaches 100%. If the job fails
-(`Exception`, `CompletedWithErrors`, `TaskStatus=Critical`, etc.) or does not
-finish within 5 minutes, it does not power on and aborts. Check the job path
-shown in the message (`/redfish/v1/TaskService/Tasks/JID_…`) in the iDRAC Job
-Queue, clean it up, and re-run only that node (`upi-forge boot <hostname>`).
-At the point of abort the server is left powered off, and a re-run does not
-send another power-off to an already-off server, so you can just continue. If
-the job query returns 401/403, check the iDRAC account privileges (SCP Import
-requires the Configure privilege).
+`Redfish 세션 생성 실패`
 
-**`failed to confirm the boot setting`** (iDRAC9)
-On firmware where the job location cannot be known, the path that confirms by
-reading the result attributes (DellAttributes) failed due to an
-authentication/server error or a slow response. Increase
-`redfish.attributeWaitSeconds` or check the iDRAC state and run again. Older
-firmware that has no confirmation path at all (HTTP 404) only leaves a
-warning and proceeds, so in that case confirm the ISO boot directly in the
-iDRAC Virtual Console.
+Check the iDRAC account, password, lockout status, and Login privilege.
+For per-node password variables, uppercase the hostname and replace
+`.` and `-` with `_`. With `bmc.samePassword: true`, per-node variables
+are ignored.
 
-**`no boot-order Settings resource, so … skipped`** (iDRAC9)
-The protective step of removing the virtual CD/DVD from the normal boot order
-cannot be performed on this firmware, so it was skipped. Installation
-proceeds normally via the one-time boot, and after installation
-`upi-forge eject` and a BIOS boot-order check are the line of defense against
-an ISO reboot.
+**Session limit (HTTP 429)**
 
-**failure at a middle node**
-At the point of failure, a `--from <hostname>` resume command is shown. The
-options used in the original run (`--skip-iso-check`, etc.) are included in
-the guidance.
+Review active sessions in the iDRAC web interface and clear unused sessions.
+UPI Forge tries to close its own session on normal exit, failure, or Ctrl+C.
+If cleanup cannot be confirmed, check the active sessions directly.
 
-**some nodes fail in a parallel run (`bmc.parallel`)**
-The remaining nodes proceed to the end, and at the end the list of failed
-nodes and the command to re-run only those nodes (e.g.
-`upi-forge boot worker5 worker7`) are shown. Check the cause in the pathset's
-`logs/<command>-<run-time>-<unique>/<hostname>.log`. It contains the entire
-per-node output that is shown on screen in a sequential run (including detail
-if you turned on `--debug`). In parallel mode, failures are scattered
-regardless of order, so retry with NODE arguments rather than `--from`.
+**Virtual media collection not found (HTTP 404, iDRAC9)**
 
-**boot-order warnings appear but it keeps going**
-This is intended behavior. The boot-order representation differs by machine
-and firmware, so even if this protective step fails, installation continues
-via the one-time boot. After installation, `eject` and a boot-setting check
-are the final line of defense against an infinite reboot.
+`Virtual Media 장치 목록을 조회하지 못했습니다`
 
-**installation finished but the node boots back into the install screen**
-The virtual media is still attached. Run `upi-forge eject`. For a VM, detach
-the virtual CD/DVD in the hypervisor.
+Use `--bmc-type idrac9` with `eject --address`. For CSV-based commands, check
+`bmc.type` in `pathset.yaml`. The iDRAC9 driver tries the advertised path,
+then `Systems`, then `Managers`. It tries another path only after a 404.
+
+**SCP Import failure or timeout (iDRAC9)**
+
+`원타임 Virtual CD/DVD 부트 설정(SCP Import)이 실패했습니다` / `SCP Import 작업이`
+
+When the job can be tracked, UPI Forge waits for `Completed` and, if
+reported, `PercentComplete` of 100 before powering on. If the job fails or
+exceeds five minutes, UPI Forge stops without requesting power-on.
+
+Check the job in the iDRAC Job Queue and verify the server's power state.
+For HTTP 401/403, check the account's SCP Import privileges. Resolve the
+issue and retry only the affected node.
+
+**Cannot confirm the boot settings (iDRAC9)**
+
+`부트 설정을 확인하지 못했습니다`
+
+If the job location is missing or the job keeps returning 404 during the
+initial grace period, UPI Forge checks `DellAttributes`. If authentication
+fails, server errors persist, or a query times out, check permissions and
+responsiveness. For slow responses, adjust `redfish.attributeWaitSeconds`.
+
+If the attributes endpoint is missing (HTTP 404) or the values do not
+change in time, UPI Forge warns and continues. Verify the ISO boot in
+the iDRAC Virtual Console.
+
+**Boot order warning**
+
+`부트 순서 Settings 리소스가 없어`
+
+This warning means UPI Forge could not exclude the virtual CD/DVD from
+the normal boot order. It still attempts a one-time boot. After installation,
+run `upi-forge eject` and check the BIOS boot order.
+
+**Failure during sequential execution**
+
+For a full group, resume at the failed node, for example with
+`upi-forge boot --from worker5.mycluster.example.com`. If you selected
+specific nodes, use the suggested command listing the remaining targets.
+
+**Failures during parallel execution**
+
+Other nodes continue. Review `logs/<command>-<timestamp>-<unique-id>/<hostname>.log`
+under the pathset directory. Failed nodes may not be consecutive. Use the
+retry command printed at the end instead of `--from`.
+
+**Server boots back into the installer**
+
+Check whether the ISO is still attached. Run `upi-forge eject` on bare metal
+or detach the virtual CD/DVD in the hypervisor for a VM.
 
 ## After installation
 
-**the node does not appear in the cluster**
-CSR approval, the standard UPI procedure, is required.
+**Node missing from the cluster**
 
-```bash
-oc get csr | grep Pending
-oc adm certificate approve <csr-name>   # usually twice per node
+Run `oc get csr` and review pending certificate signing requests.
+After confirming that a request belongs to the target node, approve it
+with `oc adm certificate approve <csr-name>`.
+
+## Enabling debug logging
+
+Place `--debug` before the subcommand or set `logger.debug: true`.
+For example, `upi-forge --debug prepare` prints lines like these:
+
+```text
+debug: 실행: oc whoami
+debug: 실행: oc whoami --show-server
 ```
 
-**when you want to see more logs — `--debug`**
-Turning on the global option `--debug` (or `logger.debug: true` in the
-configuration) lets you see the commands the tool runs and the Redfish
-requests.
+The log shows external commands and arguments, Redfish request methods
+and URLs, session creation and cleanup results, and any messages Butane
+writes to standard error. In parallel mode, see the per-node log files.
 
-- Every external command printed with its arguments right before it runs:
-  `debug: run: oc adm release extract ...`,
-  `debug: run: coreos-installer iso customize ...`
-- Every Redfish request sent to the BMC: `debug: POST https://<address>/redfish/v1/...`,
-  session create/delete completion
-- Relay of the external command's stderr: `debug: <command> stderr: ...`
-
-```bash
-upi-forge --debug boot
-```
-
-When behavior differs from what you expected, you can use this log to check
-which commands/requests were sent. Tokens, passwords, and Redfish request
-bodies are not left in the log even with debug.
+UPI Forge does not log Redfish request bodies, session tokens, or
+passwords. Check for internal hostnames and addresses before sharing logs.

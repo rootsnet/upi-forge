@@ -17,12 +17,17 @@ type Mapper struct {
 	path   string
 	used   map[string]bool
 	errors *[]error
+	// subs는 Seq로 만든 시퀀스 항목 Mapper들입니다. checkUnknown은 매핑
+	// 자식만 따라 내려가므로, 시퀀스 항목(맵)의 미사용 키는 Finish에서 이
+	// 목록을 통해 함께 검사합니다.
+	subs *[]*Mapper
 }
 
 // NewMapper는 최상위 매핑에 대한 Mapper를 만듭니다.
 func NewMapper(node *Node) *Mapper {
 	errs := &[]error{}
-	m := &Mapper{node: node, path: "", used: map[string]bool{}, errors: errs}
+	subs := &[]*Mapper{}
+	m := &Mapper{node: node, path: "", used: map[string]bool{}, errors: errs, subs: subs}
 	if node != nil && node.Kind != KindMapping {
 		m.fail("최상위는 매핑(key: value)이어야 합니다")
 		m.node = nil
@@ -57,7 +62,7 @@ func (m *Mapper) child(name string) *Node {
 // 키가 없으면 빈 Mapper를 반환하므로 호출 측에서 nil 검사를 하지 않아도 됩니다.
 func (m *Mapper) Section(name string) *Mapper {
 	node := m.child(name)
-	sub := &Mapper{path: m.key(name), used: m.used, errors: m.errors}
+	sub := &Mapper{path: m.key(name), used: m.used, errors: m.errors, subs: m.subs}
 	switch {
 	case node == nil:
 		return sub
@@ -69,6 +74,40 @@ func (m *Mapper) Section(name string) *Mapper {
 		m.fail("%s: 매핑이어야 합니다 (%d행)", sub.path, node.Line)
 	}
 	return sub
+}
+
+// Seq는 name이 매핑들의 블록 시퀀스일 때 각 항목에 대한 Mapper 목록을
+// 반환합니다. 각 항목 Mapper가 사용한 키와 사용하지 않은 키(오타)도
+// Finish에서 함께 검사됩니다. 키가 없거나 "key:"만 있으면 빈 목록을
+// 반환하므로 호출 측에서 nil 검사를 하지 않아도 됩니다.
+func (m *Mapper) Seq(name string) []*Mapper {
+	node := m.child(name)
+	if node == nil {
+		return nil
+	}
+	// "key:"만 있고 내용이 없는 경우는 빈 목록으로 봅니다.
+	if node.Kind == KindScalar && node.Value == "" {
+		return nil
+	}
+	if node.Kind != KindSequence {
+		m.fail("%s: 목록이어야 합니다 (%d행)", m.key(name), node.Line)
+		return nil
+	}
+	out := make([]*Mapper, 0, len(node.Items))
+	for i, item := range node.Items {
+		sub := &Mapper{path: fmt.Sprintf("%s[%d]", m.key(name), i), used: m.used, errors: m.errors, subs: m.subs}
+		switch {
+		case item.Kind == KindMapping:
+			sub.node = item
+		case item.Kind == KindScalar && item.Value == "":
+			// 빈 항목은 빈 매핑으로 둡니다.
+		default:
+			m.fail("%s: 매핑이어야 합니다 (%d행)", sub.path, item.Line)
+		}
+		*m.subs = append(*m.subs, sub)
+		out = append(out, sub)
+	}
+	return out
 }
 
 // Node는 키를 소비하고 원본 노드를 그대로 반환합니다.
@@ -174,6 +213,11 @@ func (m *Mapper) Strings(name string, dst *[]string) {
 // 최상위 Mapper에서 한 번만 호출합니다.
 func (m *Mapper) Finish() error {
 	m.checkUnknown()
+	// 시퀀스 항목(맵)의 미사용 키는 checkUnknown의 매핑 재귀가 닿지 않으므로
+	// Seq가 모아 둔 항목 Mapper에서 따로 검사합니다.
+	for _, s := range *m.subs {
+		s.checkUnknown()
+	}
 	errs := *m.errors
 	if len(errs) == 0 {
 		return nil
